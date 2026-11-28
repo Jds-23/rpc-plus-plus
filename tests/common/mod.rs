@@ -8,8 +8,8 @@ use std::{sync::Arc, time::Duration};
 use rpc_plus_plus::{
     app::Application,
     config::{
-        ApplicationSettings, CorsSettings, DeciderKind, DedupSettings, HedgeSettings,
-        ProxySettings, Settings, UpstreamSettings,
+        ApplicationSettings, ChainSettings, CorsSettings, DEFAULT_CHAIN, DeciderKind,
+        DedupSettings, HedgeSettings, ProxySettings, Settings, UpstreamSettings,
     },
     decider::{
         Decider, least_latency::LeastLatency, prefer_least_errors::PreferLeastErrors,
@@ -21,27 +21,35 @@ use rpc_plus_plus::{
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
+pub fn test_proxy() -> ProxySettings {
+    ProxySettings {
+        max_attempt: 3,
+        retry_after_in_secs: 1,
+        rpc_timeout_in_secs: 1,
+        max_response_bytes: 10 * 1024 * 1024,
+        hedge: HedgeSettings {
+            enabled: false,
+            after_in_millis: 250,
+        },
+        dedup: DedupSettings { enabled: false },
+    }
+}
+
 pub fn test_settings(upstreams: Vec<UpstreamSettings>) -> Settings {
     Settings {
-        upstreams,
         application: ApplicationSettings {
             host: "127.0.0.1".to_string(),
             port: 0,
-            proxy: ProxySettings {
-                max_attempt: 3,
-                retry_after_in_secs: 1,
-                rpc_timeout_in_secs: 1,
-                max_response_bytes: 10 * 1024 * 1024,
-                hedge: HedgeSettings {
-                    enabled: false,
-                    after_in_millis: 250,
-                },
-                dedup: DedupSettings { enabled: false },
-            },
+            proxy: test_proxy(),
             cors: CorsSettings::default(),
         },
-        legacy_rpc_timeout_in_secs: None,
-        decider: DeciderKind::RoundRobin,
+        chains: vec![ChainSettings {
+            name: DEFAULT_CHAIN.to_string(),
+            chain_id: None,
+            upstreams,
+            decider: DeciderKind::RoundRobin,
+            proxy: test_proxy(),
+        }],
     }
 }
 
@@ -60,7 +68,7 @@ pub struct TestApp {
 }
 
 pub fn upstreams(settings: &Settings) -> Vec<Upstream> {
-    let upstreams: Vec<UpstreamSettings> = settings
+    let upstreams: Vec<UpstreamSettings> = settings.chains[0]
         .upstreams
         .iter()
         .map(|entry| UpstreamSettings {
@@ -123,7 +131,7 @@ pub fn least_latency(
 
 pub fn observer_for(settings: &Settings) -> Arc<MetricsObserver> {
     Arc::new(MetricsObserver::new(
-        settings
+        settings.chains[0]
             .upstreams
             .iter()
             .map(|rpc| UpstreamId::new(rpc.label.as_str())),

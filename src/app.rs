@@ -141,25 +141,33 @@ pub fn build_decider(
 /// report to, the configured decider and its tasks, then the server itself.
 pub async fn build(settings: Settings, shutdown: &CancellationToken) -> Result<Application> {
     let mut tasks = JoinSet::new();
+    let Settings {
+        mut application,
+        chains,
+    } = settings;
+    let chain = chains
+        .into_iter()
+        .next()
+        .context("settings hold no chain")?;
 
-    let http = build_http_client(&settings.application.proxy)
-        .context("failed to build the HTTP client")?;
-    let upstreams = build_all(settings.upstreams, http, &settings.application.proxy)
-        .context("failed to build the upstreams")?;
+    let http = build_http_client(&application.proxy).context("failed to build the HTTP client")?;
+    let upstreams =
+        build_all(chain.upstreams, http, &chain.proxy).context("failed to build the upstreams")?;
     let observer = Arc::new(MetricsObserver::new(
         upstreams.iter().map(|upstream| upstream.id().clone()),
     ));
     let decider = build_decider(
-        settings.decider,
+        chain.decider,
         upstreams,
         observer.clone(),
         &mut tasks,
         shutdown.clone(),
-        Duration::from_secs(settings.application.proxy.rpc_timeout_in_secs),
+        Duration::from_secs(chain.proxy.rpc_timeout_in_secs),
     )?;
+    application.proxy = chain.proxy;
 
     Application::builder()
-        .settings(settings.application)
+        .settings(application)
         .observer(observer)
         .decider(decider)
         .tasks(tasks)
