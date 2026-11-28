@@ -126,3 +126,44 @@ pub async fn slow_down(server: &MockServer, result: impl Into<Value>, delay: std
         .mount(server)
         .await;
 }
+
+fn answer_on_chain(chain_id: u64, result: Value) -> impl Fn(&Value) -> Value + Send + Sync {
+    move |body| match body["method"].as_str() {
+        Some("eth_chainId") => json!(format!("{chain_id:#x}")),
+        _ => result.clone(),
+    }
+}
+
+pub async fn on_chain(chain_id: u64, result: impl Into<Value>) -> MockServer {
+    mock_rpc(answer_on_chain(chain_id, result.into())).await
+}
+
+pub async fn slow_on_chain(
+    chain_id: u64,
+    result: impl Into<Value>,
+    delay: std::time::Duration,
+) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(Delayed {
+            inner: RpcResponder(answer_on_chain(chain_id, result.into())),
+            delay,
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+pub async fn proxied_calls(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| {
+            serde_json::from_slice::<Value>(&request.body)
+                .is_ok_and(|body| body["method"] != "eth_chainId")
+        })
+        .count()
+}

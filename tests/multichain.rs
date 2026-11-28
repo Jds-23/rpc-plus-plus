@@ -6,6 +6,9 @@ use rpc_plus_plus::config::{ChainSettings, DeciderKind, Settings, UpstreamSettin
 use serde_json::{Value, json};
 use wiremock::MockServer;
 
+use rpc_plus_plus::app;
+use tokio_util::sync::CancellationToken;
+
 use crate::common::{mock_rpc_server, rpc, spawn_settings, test_proxy, test_settings};
 
 mod common;
@@ -44,12 +47,12 @@ async fn post(addr: &str, path: &str) -> (StatusCode, Value) {
 }
 
 async fn hits(server: &MockServer) -> usize {
-    server.received_requests().await.unwrap().len()
+    mock_rpc_server::proxied_calls(server).await
 }
 
 async fn two_chains() -> (String, MockServer, MockServer) {
-    let ethereum = mock_rpc_server::ok("0xeth").await;
-    let unichain = mock_rpc_server::ok("0xuni").await;
+    let ethereum = mock_rpc_server::on_chain(1, "0xeth").await;
+    let unichain = mock_rpc_server::on_chain(1301, "0xuni").await;
     let app = spawn_settings(settings(vec![
         chain("ethereum", 1, vec![rpc("eth", ethereum.uri())]),
         chain("unichain-sepolia", 1301, vec![rpc("uni", unichain.uri())]),
@@ -92,8 +95,8 @@ async fn an_unknown_chain_is_not_found_with_a_json_rpc_error() {
 #[tokio::test]
 async fn failover_on_one_chain_leaves_the_other_untouched() {
     let broken = mock_rpc_server::failing(StatusCode::INTERNAL_SERVER_ERROR).await;
-    let healthy = mock_rpc_server::ok("0xa").await;
-    let other = mock_rpc_server::ok("0xb").await;
+    let healthy = mock_rpc_server::on_chain(1, "0xa").await;
+    let other = mock_rpc_server::on_chain(2, "0xb").await;
     let app = spawn_settings(settings(vec![
         chain(
             "a",
@@ -119,8 +122,8 @@ async fn failover_on_one_chain_leaves_the_other_untouched() {
 #[tokio::test]
 async fn identical_reads_on_two_chains_never_share_a_call() {
     let delay = Duration::from_millis(200);
-    let a = mock_rpc_server::slow("0x1", delay).await;
-    let b = mock_rpc_server::slow("0x1", delay).await;
+    let a = mock_rpc_server::slow_on_chain(1, "0x1", delay).await;
+    let b = mock_rpc_server::slow_on_chain(2, "0x1", delay).await;
     let mut chains = vec![
         chain("a", 1, vec![rpc("one", a.uri())]),
         chain("b", 2, vec![rpc("one", b.uri())]),
@@ -156,5 +159,68 @@ async fn each_chain_has_its_own_health_probe() {
         let res = client.get(format!("{addr}{path}")).send().await.unwrap();
 
         assert_eq!(res.status(), status, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn an_upstream_on_the_wrong_chain_fails_startup_by_label() {
+    let right = mock_rpc_server::on_chain(1, "0x1").await;
+    let wrong = mock_rpc_server::on_chain(1301, "0x1").await;
+    let settings = settings(vec![chain(
+        "ethereum",
+        1,
+        vec![rpc("right", right.uri()), rpc("wrong", wrong.uri())],
+    )]);
+
+    let error = match app::build(settings, &CancellationToken::new()).await {
+        Ok(_) => panic!("startup should fail"),
+        Err(error) => format!("{error:#}"),
+    };
+
+    assert!(error.contains("wrong"), "{error}");
+    assert!(error.contains("ethereum"), "{error}");
+    assert!(error.contains("1301"), "{error}");
+    assert!(!error.contains(&wrong.uri()), "{error}");
+}
+
+#[tokio::test]
+async fn an_upstream_that_cannot_tell_its_chain_still_lets_startup_finish() {
+    let dead = rpc("dead", "http://127.0.0.1:1");
+    let erroring = mock_rpc_server::failing(StatusCode::INTERNAL_SERVER_ERROR).await;
+    let unparsable = mock_rpc_server::ok("0xeth").await;
+    let app = spawn_settings(settings(vec![chain(
+        "ethereum",
+        1,
+        vec![
+            dead,
+            rpc("erroring", erroring.uri()),
+            rpc("unparsable", unparsable.uri()),
+        ],
+    )]))
+    .await;
+
+    let res = reqwest::Client::new()
+        .get(format!("{}/healthz/ethereum", app.addr))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn every_upstream_of_every_chain_is_asked_once_at_startup() {
+    let ethereum = mock_rpc_server::on_chain(1, "0x1").await;
+    let unichain = mock_rpc_server::on_chain(1301, "0x1").await;
+    spawn_settings(settings(vec![
+        chain("ethereum", 1, vec![rpc("eth", ethereum.uri())]),
+        chain("unichain-sepolia", 1301, vec![rpc("uni", unichain.uri())]),
+    ]))
+    .await;
+
+    for server in [&ethereum, &unichain] {
+        let asked = server.received_requests().await.unwrap().len();
+        assert_eq!(asked, 1);
+        assert_eq!(hits(server).await, 0);
     }
 }

@@ -1,9 +1,9 @@
-use std::{sync::Arc, time::Duration};
+use std::{mem, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use axum::Router;
+use futures_util::future::join_all;
 use prometheus::Registry;
-use reqwest::Client;
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
@@ -19,7 +19,7 @@ use crate::{
     },
     observer::{MetricsObserver, prometheus::Collector},
     proxy::{Dispatch, Pipeline},
-    upstream::{Upstream, build_all, build_http_client},
+    upstream::{Upstream, build_all, build_http_client, chain_id},
 };
 
 pub struct Application {
@@ -160,9 +160,28 @@ pub async fn build(settings: Settings, shutdown: &CancellationToken) -> Result<A
     } = settings;
 
     let http = build_http_client(&application.proxy).context("failed to build the HTTP client")?;
-    let chains = chains
+    let built = chains
         .into_iter()
-        .map(|chain| build_chain(chain, &http, &mut tasks, shutdown))
+        .map(|mut chain| {
+            let upstreams = build_all(mem::take(&mut chain.upstreams), http.clone(), &chain.proxy)
+                .with_context(|| {
+                    format!("failed to build the upstreams of chain {}", chain.name)
+                })?;
+            Ok((chain, upstreams))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    for checked in join_all(built.iter().map(|(chain, upstreams)| {
+        chain_id::reject_mismatch(&chain.name, chain.chain_id, upstreams)
+    }))
+    .await
+    {
+        checked?;
+    }
+
+    let chains = built
+        .into_iter()
+        .map(|(chain, upstreams)| build_chain(chain, upstreams, &mut tasks, shutdown))
         .collect::<Result<_>>()?;
 
     Application::builder()
@@ -175,12 +194,10 @@ pub async fn build(settings: Settings, shutdown: &CancellationToken) -> Result<A
 
 fn build_chain(
     chain: ChainSettings,
-    http: &Client,
+    upstreams: Vec<Upstream>,
     tasks: &mut JoinSet<()>,
     shutdown: &CancellationToken,
 ) -> Result<Chain> {
-    let upstreams = build_all(chain.upstreams, http.clone(), &chain.proxy)
-        .with_context(|| format!("failed to build the upstreams of chain {}", chain.name))?;
     let observer = Arc::new(MetricsObserver::new(
         upstreams.iter().map(|upstream| upstream.id().clone()),
     ));
