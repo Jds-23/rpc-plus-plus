@@ -132,7 +132,7 @@
       "id": 2,
       "type": "stat",
       "title": "Request success",
-      "description": "Share of requests answered over the selected range. A failed request exhausted its chain.",
+      "description": "Share of requests answered over the selected range. A failed request exhausted its ranking.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -199,7 +199,7 @@
       "id": 3,
       "type": "stat",
       "title": "Failover ratio",
-      "description": "Failovers per request that ran its own upstream chain, all methods. Hedges are not failovers. Can pass 100% when requests fail over more than once.",
+      "description": "Failovers per request that ran its own upstream ranking, all methods. Hedges are not failovers. Can pass 100% when requests fail over more than once.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -338,7 +338,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Requests by outcome",
-      "description": "Requests that ran their own upstream chain, by outcome, plus coalesced followers that shared another's call.",
+      "description": "Requests that ran their own upstream ranking, by outcome, plus coalesced followers that shared another's call.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

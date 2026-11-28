@@ -196,15 +196,15 @@ impl Pipeline {
 
 async fn run(
     core: Arc<Core>,
-    chain: Vec<Arc<Upstream>>,
+    ranking: Vec<Arc<Upstream>>,
     body: Bytes,
     received_at: Instant,
 ) -> Reply {
     let method = method_label(&body);
     let finished = match (core.dispatch, is_write_method(method)) {
-        (Dispatch::Hedged, false) => core.race(&chain, &body).await,
-        (Dispatch::Hedged, true) => core.send_once(&chain, &body).await,
-        (Dispatch::Sequential, _) => core.walk(&chain, &body).await,
+        (Dispatch::Hedged, false) => core.race(&ranking, &body).await,
+        (Dispatch::Hedged, true) => core.send_once(&ranking, &body).await,
+        (Dispatch::Sequential, _) => core.walk(&ranking, &body).await,
     };
     core.observer.record_request(
         method,
@@ -221,16 +221,16 @@ impl Core {
         body: Bytes,
         received_at: Instant,
     ) -> impl Future<Output = Reply> + Send + use<> {
-        let chain = self.decider.decide(self.max_attempt);
-        run(self.clone(), chain, body, received_at)
+        let ranking = self.decider.decide(self.max_attempt);
+        run(self.clone(), ranking, body, received_at)
     }
 
-    async fn walk<'c>(&self, chain: &'c [Arc<Upstream>], body: &Bytes) -> Finished<'c> {
-        let mut tried: Vec<&UpstreamId> = Vec::with_capacity(chain.len());
+    async fn walk<'c>(&self, ranking: &'c [Arc<Upstream>], body: &Bytes) -> Finished<'c> {
+        let mut tried: Vec<&UpstreamId> = Vec::with_capacity(ranking.len());
 
         let mut last_failure: Option<CallError> = None;
 
-        for upstream in chain {
+        for upstream in ranking {
             if tried.len() >= self.max_attempt {
                 break;
             }
@@ -276,9 +276,9 @@ impl Core {
         }
     }
 
-    async fn send_once<'c>(&self, chain: &'c [Arc<Upstream>], body: &Bytes) -> Finished<'c> {
+    async fn send_once<'c>(&self, ranking: &'c [Arc<Upstream>], body: &Bytes) -> Finished<'c> {
         let no_hedge = HedgeSnapshot { started: 0, won: 0 };
-        let Some(upstream) = chain.first() else {
+        let Some(upstream) = ranking.first() else {
             return Finished {
                 result: Err(Failure::NoUpstream),
                 tried: Vec::new(),
@@ -299,8 +299,8 @@ impl Core {
         }
     }
 
-    async fn race<'c>(&self, chain: &'c [Arc<Upstream>], body: &Bytes) -> Finished<'c> {
-        let raced = race(chain, self.max_attempt, |upstream, start| {
+    async fn race<'c>(&self, ranking: &'c [Arc<Upstream>], body: &Bytes) -> Finished<'c> {
+        let raced = race(ranking, self.max_attempt, |upstream, start| {
             let hedge = match start.cause {
                 Cause::First => false,
                 Cause::Hedge { overtaken } => {
@@ -328,15 +328,15 @@ impl Core {
         }) = &raced.result
         {
             self.observer
-                .record_hedge_win(overtaken.id(), chain[*index].id());
+                .record_hedge_win(overtaken.id(), ranking[*index].id());
         }
 
         Finished {
             result: raced.result.map(|Won { index, answer, .. }| Answered {
                 reply: answer,
-                upstream: chain[index].id(),
+                upstream: ranking[index].id(),
             }),
-            tried: chain[..raced.started].iter().map(|u| u.id()).collect(),
+            tried: ranking[..raced.started].iter().map(|u| u.id()).collect(),
             hedge: Some(raced.hedge),
         }
     }

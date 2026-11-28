@@ -62,7 +62,7 @@ With rpc-plus-plus in front of your providers, you can do the following:
  │ decider/     order the upstreams, cut to max_attempt         │
  │              ROUND_ROBIN, PREFER_LEAST_ERRORS, LEAST_LATENCY │
  ├──────────────────────────────────────────────────────────────┤
- │ dispatch     hedge off       ──▶ walk the chain, fail over   │
+ │ dispatch     hedge off       ──▶ walk the ranking, fail over │
  │              hedge on, read  ──▶ race the next upstream      │
  │              hedge on, write ──▶ one upstream, no retry      │
  └──────────────┬──────────────────┬──────────────────┬─────────┘

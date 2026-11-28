@@ -6,13 +6,13 @@
 
 | Metric | Labels | Counts |
 |---|---|---|
-| `rpc_requests_total` | `method`, `outcome` | Each request that ran its own upstream chain, once, however it ended. |
+| `rpc_requests_total` | `method`, `outcome` | Each request that ran its own upstream ranking, once, however it ended. |
 | `rpc_requests_coalesced_total` | none | Each request that dedup answered with another request's call. |
-| `rpc_request_attempts` | `method` | The number of upstream calls that one chain made. With hedging on, a hedge is an attempt. |
-| `rpc_request_duration_seconds` | `method` | The time of one chain, from the request to its answer. Failovers and hedges are included. |
+| `rpc_request_attempts` | `method` | The number of upstream calls that one ranking made. With hedging on, a hedge is an attempt. |
+| `rpc_request_duration_seconds` | `method` | The time of one ranking, from the request to its answer. Failovers and hedges are included. |
 | `rpc_attempts_total` | `upstream`, `outcome` | Each upstream call by its result. |
 | `rpc_attempt_duration_seconds` | `upstream` | The time of one upstream call. |
-| `rpc_failovers_total` | `upstream` | Each time the chain moved past that upstream after a retryable failure. Hedges are not counted. |
+| `rpc_failovers_total` | `upstream` | Each time the ranking moved past that upstream after a retryable failure. Hedges are not counted. |
 | `rpc_hedges_total` | `upstream`, `to` | Each hedge, by the slow `upstream` and the upstream it hedged `to`. |
 | `rpc_hedge_wins_total` | `upstream`, `to` | Each hedge that answered first. |
 

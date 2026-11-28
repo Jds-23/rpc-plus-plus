@@ -126,8 +126,8 @@ mod tests {
         }
     }
 
-    fn labels(chain: &[Arc<Upstream>]) -> Vec<&str> {
-        chain
+    fn labels(ranking: &[Arc<Upstream>]) -> Vec<&str> {
+        ranking
             .iter()
             .map(|upstream| upstream.id().as_str())
             .collect()

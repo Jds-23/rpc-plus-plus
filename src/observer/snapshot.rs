@@ -109,7 +109,7 @@ pub struct HedgeSnapshot {
 /// Past the last bound only `+Inf` counts it, like the duration ladder.
 pub const ATTEMPT_BOUNDS: [u64; 5] = [1, 2, 3, 5, 10];
 
-/// Requests that ran their own chain. Followers of a flight are not here.
+/// Requests that ran their own ranking. Followers of a flight are not here.
 #[derive(Default)]
 pub struct RequestStats {
     pub answered: AtomicU64,
