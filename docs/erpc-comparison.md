@@ -6,7 +6,7 @@ eRPC from its README and [docs.erpc.cloud](https://docs.erpc.cloud/), read 2026-
 | Feature | rpc-plus-plus | eRPC |
 |---|---|---|
 | Language | Rust (tokio, axum) | Go |
-| Chains | One EVM chain, one upstream set | 2,000+ EVM chains plus Solana; `/<project>/<arch>/<chainId>` |
+| Chains | Many EVM chains per process, one upstream set each; `/rpc/{name\|chain_id}` | 2,000+ EVM chains plus Solana; `/<project>/<arch>/<chainId>` |
 | Multi-tenant (projects) | ✗ | ✓ each project has its own networks, upstreams, auth and budgets |
 | Provider auto-config | ✗ URLs by hand, `${VAR}` expansion | ✓ 23 vendor integrations, 4,000+ public endpoints |
 | Upstream selection | `ROUND_ROBIN`, `PREFER_LEAST_ERRORS` (rolling error rate, re-ranked every 15s) | Scored on latency, errors and block lag every 15s; selection policies, lanes, admin cordon |
@@ -22,9 +22,9 @@ eRPC from its README and [docs.erpc.cloud](https://docs.erpc.cloud/), read 2026-
 | `eth_getLogs` splitting | ✗ | ✓ |
 | Rate limits / budgets | ✗ | ✓ four layers, compute-unit budgets, auto-tuning |
 | Auth | ✗ deprioritized (spec §3.5) | ✓ token, JWT, SIWE, basic auth, IP allowlist |
-| CORS | ✓ `/rpc` only, allow-listed origins or `*` | ✓ |
+| CORS | ✓ `/rpc/{chain}` only, allow-listed origins or `*` | ✓ |
 | Error normalization | ✗ passed through | ✓ same codes across providers |
-| Health endpoint | ✓ `GET /healthz`, liveness only | ✓ 8 probe strategies; ready, draining or broken |
+| Health endpoint | ✓ `GET /healthz` ready while any chain is ready, `GET /healthz/{chain}` per chain, `GET /livez` liveness | ✓ 8 probe strategies; ready, draining or broken |
 | Metrics | ✓ Prometheus `/metrics`: attempts by outcome, attempt duration, hedges, hedge wins | ✓ ~141 metrics, Grafana dashboard (80+ panels), alert rules |
 | Tracing / logs | ✓ structured logs; one `request_id` across every attempt | ✓ plus OpenTelemetry |
 | Graceful shutdown | ✓ SIGINT / SIGTERM | ✓ draining state |

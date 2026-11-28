@@ -20,7 +20,7 @@ application:
     # Off by default. When on, concurrent identical reads share one upstream call.
     # dedup:
     #   enabled: false
-  # Off by default. Origins of browser dapps allowed to call /rpc, exactly as the
+  # Off by default. Origins of browser dapps allowed to call /rpc/<chain>, exactly as the
   # browser sends them: lowercase scheme://host[:port], no trailing slash.
   # ["*"] allows any origin, which with no auth lets any website use your keys.
   # cors:
@@ -28,15 +28,30 @@ application:
   #     - https://app.example
   #     - http://localhost:3000
 
-upstreams:
-  - label: alchemy
-    url: https://eth-mainnet.g.alchemy.com/v2/${ALCHEMY_KEY}
-    # Optional, overrides application.proxy.hedge.after_in_millis for this upstream.
-    # hedge_after_in_millis: 400
-  - label: drpc
-    url: https://eth.drpc.org
-  - label: blockrazor
-    url: https://eth.blockrazor.xyz
-
-# Optional, shown with its default.
+# Optional, shown with its default. A chain can set its own.
 decider: ROUND_ROBIN
+
+# Each chain is served on /rpc/<name> and /rpc/<chain_id>.
+chains:
+  ethereum:
+    chain_id: 1
+    upstreams:
+      - label: alchemy
+        url: https://eth-mainnet.g.alchemy.com/v2/${ALCHEMY_KEY}
+        # Optional, overrides the hedge after_in_millis for this upstream.
+        # hedge_after_in_millis: 400
+      - label: drpc
+        url: https://eth.drpc.org
+      - label: blockrazor
+        url: https://eth.blockrazor.xyz
+  unichain-sepolia:
+    chain_id: 1301
+    # Optional. Overrides application.proxy field by field, and the decider.
+    # decider: LEAST_LATENCY
+    # proxy:
+    #   max_attempt: 2
+    #   hedge:
+    #     enabled: true
+    upstreams:
+      - label: unichain
+        url: https://sepolia.unichain.org

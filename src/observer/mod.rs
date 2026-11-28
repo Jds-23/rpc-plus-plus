@@ -32,9 +32,9 @@ pub trait Observer: Send + Sync + 'static {
     /// The hedge from `overtaken` to `to` answered first.
     fn record_hedge_win(&self, overtaken: &UpstreamId, to: &UpstreamId);
     fn record_coalesced(&self);
-    /// `from` failed retryably and the chain moved on to the next upstream.
+    /// `from` failed retryably and the ranking moved on to the next upstream.
     fn record_failover(&self, from: &UpstreamId);
-    /// Once per request that ran its own chain, however it ended.
+    /// Once per request that ran its own ranking, however it ended.
     fn record_request(
         &self,
         method: &'static str,

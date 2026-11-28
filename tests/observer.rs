@@ -20,7 +20,7 @@ const DEAD_URL: &str = "http://127.0.0.1:1";
 
 fn settings(upstreams: Vec<UpstreamSettings>) -> Settings {
     let mut settings = test_settings(upstreams);
-    settings.application.proxy.max_attempt = settings.upstreams.len() as u64;
+    settings.application.proxy.max_attempt = settings.chains[0].upstreams.len() as u64;
     settings.application.proxy.retry_after_in_secs = 0;
     settings
 }
@@ -50,7 +50,7 @@ fn failovers(observer: &MetricsObserver) -> Vec<(&str, u64)> {
 
 async fn post(addr: &str) -> reqwest::Response {
     reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}))
         .send()
         .await
@@ -240,7 +240,7 @@ async fn every_follower_of_a_flight_is_counted_coalesced() {
     let client = reqwest::Client::new();
     join_all((0..5).map(|id| {
         client
-            .post(format!("{addr}/rpc"))
+            .post(format!("{addr}/rpc/test"))
             .json(&json!({"jsonrpc":"2.0","id":id,"method":"eth_blockNumber","params":[]}))
             .send()
     }))

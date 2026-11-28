@@ -34,7 +34,7 @@ pub(super) struct Raced<'a, T> {
 }
 
 pub(super) async fn race<'a, T, F, Fut>(
-    chain: &'a [Arc<Upstream>],
+    ranking: &'a [Arc<Upstream>],
     max_attempt: usize,
     mut call: F,
 ) -> Raced<'a, T>
@@ -42,9 +42,9 @@ where
     F: FnMut(&'a Upstream, Start<'a>) -> Fut,
     Fut: Future<Output = Result<T, CallError>>,
 {
-    let limit = chain.len().min(max_attempt);
+    let limit = ranking.len().min(max_attempt);
     let launch = |call: &mut F, index: usize, cause: Cause<'a>| {
-        let pending = call(&chain[index], Start { index, cause });
+        let pending = call(&ranking[index], Start { index, cause });
         async move { (index, cause, pending.await) }
     };
 
@@ -67,7 +67,7 @@ where
                 hedge,
             };
         }
-        let hedge_after = chain[next - 1].hedge_after();
+        let hedge_after = ranking[next - 1].hedge_after();
 
         tokio::select! {
             biased;
@@ -94,7 +94,7 @@ where
                 Err(failure) => {
                     last_failure = Some(failure);
                     if more {
-                        let from = chain[index].as_ref();
+                        let from = ranking[index].as_ref();
                         inflight.push(launch(&mut call, next, Cause::Failover { from }));
                         next += 1;
                     }
@@ -104,10 +104,10 @@ where
                 info!(
                     event = "hedge_started",
                     attempt = next + 1,
-                    upstream = %chain[next].id(),
+                    upstream = %ranking[next].id(),
                     after_ms = hedge_after.as_millis() as u64,
                 );
-                let overtaken = chain[next - 1].as_ref();
+                let overtaken = ranking[next - 1].as_ref();
                 inflight.push(launch(&mut call, next, Cause::Hedge { overtaken }));
                 next += 1;
                 hedge.started += 1;
@@ -166,7 +166,7 @@ mod tests {
 
     const NAMES: [&str; 3] = ["first", "second", "third"];
 
-    fn chain(lanes: &[(u64, Verdict)], hedge_after: u64) -> (Vec<Arc<Upstream>>, Vec<Fake>) {
+    fn ranking(lanes: &[(u64, Verdict)], hedge_after: u64) -> (Vec<Arc<Upstream>>, Vec<Fake>) {
         lanes
             .iter()
             .zip(NAMES)
@@ -191,11 +191,11 @@ mod tests {
     }
 
     async fn run<'a>(
-        chain: &'a [Arc<Upstream>],
+        ranking: &'a [Arc<Upstream>],
         fakes: &[Fake],
         max_attempt: usize,
     ) -> Raced<'a, &'static str> {
-        race(chain, max_attempt, |upstream, _| {
+        race(ranking, max_attempt, |upstream, _| {
             let fake = fakes
                 .iter()
                 .find(|fake| fake.name == upstream.id().as_str());
@@ -214,9 +214,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_fast_first_upstream_never_hedges() {
-        let (chain, fakes) = chain(&[(10, Verdict::Succeeds), (10, Verdict::Succeeds)], 50);
+        let (ranking, fakes) = ranking(&[(10, Verdict::Succeeds), (10, Verdict::Succeeds)], 50);
 
-        let out = run(&chain, &fakes, 3).await;
+        let out = run(&ranking, &fakes, 3).await;
 
         assert_eq!(answer(&out), Ok("first"), "the original answered in time");
         assert_eq!(out.hedge.started, 0, "the hedge timer never fired");
@@ -229,10 +229,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_slow_first_upstream_is_overtaken() {
-        let (chain, fakes) = chain(&[(200, Verdict::Succeeds), (20, Verdict::Succeeds)], 50);
+        let (ranking, fakes) = ranking(&[(200, Verdict::Succeeds), (20, Verdict::Succeeds)], 50);
         let started = Instant::now();
 
-        let out = run(&chain, &fakes, 3).await;
+        let out = run(&ranking, &fakes, 3).await;
 
         assert_eq!(answer(&out), Ok("second"), "the hedge answered first");
         assert_eq!(out.hedge.started, 1, "exactly one extra call was started");
@@ -252,12 +252,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_failure_pulls_the_next_upstream_in_early() {
-        let (chain, fakes) = chain(&[(5, Verdict::Fails), (10, Verdict::Succeeds)], 50);
+        let (ranking, fakes) = ranking(&[(5, Verdict::Fails), (10, Verdict::Succeeds)], 50);
         let started = Instant::now();
 
         let causes = RefCell::new(Vec::new());
 
-        let out = race(&chain, 3, |upstream, start| {
+        let out = race(&ranking, 3, |upstream, start| {
             causes.borrow_mut().push(match start.cause {
                 Cause::First => "first".to_string(),
                 Cause::Hedge { overtaken } => format!("hedge from {}", overtaken.id()),
@@ -286,14 +286,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn every_upstream_failing_returns_the_last_error() {
-        let (chain, fakes) = chain(&[(5, Verdict::Fails), (5, Verdict::Fails)], 50);
+        let (ranking, fakes) = ranking(&[(5, Verdict::Fails), (5, Verdict::Fails)], 50);
 
-        let out = run(&chain, &fakes, 3).await;
+        let out = run(&ranking, &fakes, 3).await;
 
         assert_eq!(
             answer(&out),
             Err("second".to_string()),
-            "the chain is exhausted"
+            "the ranking is exhausted"
         );
         assert_eq!(out.started, 2);
         assert_eq!(out.hedge.started, 0, "both were retries");
@@ -301,7 +301,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn max_attempt_caps_the_calls_hedges_included() {
-        let (chain, fakes) = chain(
+        let (ranking, fakes) = ranking(
             &[
                 (500, Verdict::Succeeds),
                 (500, Verdict::Succeeds),
@@ -310,7 +310,7 @@ mod tests {
             50,
         );
 
-        let out = run(&chain, &fakes, 2).await;
+        let out = run(&ranking, &fakes, 2).await;
 
         assert_eq!(
             answer(&out),
@@ -328,10 +328,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_final_error_ends_the_race() {
-        let (chain, fakes) = chain(&[(5, Verdict::Final), (10, Verdict::Succeeds)], 50);
+        let (ranking, fakes) = ranking(&[(5, Verdict::Final), (10, Verdict::Succeeds)], 50);
         let started = Instant::now();
 
-        let out = run(&chain, &fakes, 3).await;
+        let out = run(&ranking, &fakes, 3).await;
 
         assert!(
             matches!(
