@@ -18,6 +18,29 @@
   "templating": {
     "list": [
       {
+        "name": "chain",
+        "label": "Chain",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(rpc_requests_total, chain)",
+          "refId": "chain"
+        },
+        "definition": "label_values(rpc_requests_total, chain)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "sort": 1
+      },
+      {
         "name": "upstream",
         "label": "Upstream",
         "type": "query",
@@ -122,7 +145,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(rpc_requests_total{method=~\"$method\"}[$__rate_interval])) + sum(rate(rpc_requests_coalesced_total[$__rate_interval]))",
+          "expr": "sum(rate(rpc_requests_total{chain=~\"$chain\",method=~\"$method\"}[$__rate_interval])) + sum(rate(rpc_requests_coalesced_total{chain=~\"$chain\"}[$__rate_interval]))",
           "refId": "A",
           "instant": true
         }
@@ -189,7 +212,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(rpc_requests_total{method=~\"$method\",outcome=\"success\"}[$__range])) / sum(increase(rpc_requests_total{method=~\"$method\"}[$__range]))",
+          "expr": "sum(increase(rpc_requests_total{chain=~\"$chain\",method=~\"$method\",outcome=\"success\"}[$__range])) / sum(increase(rpc_requests_total{chain=~\"$chain\",method=~\"$method\"}[$__range]))",
           "refId": "A",
           "instant": true
         }
@@ -256,7 +279,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(rpc_failovers_total[$__range])) / sum(increase(rpc_requests_total[$__range]))",
+          "expr": "sum(increase(rpc_failovers_total{chain=~\"$chain\"}[$__range])) / sum(increase(rpc_requests_total{chain=~\"$chain\"}[$__range]))",
           "refId": "A",
           "instant": true
         }
@@ -315,7 +338,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(rpc_hedge_wins_total[$__range])) / sum(increase(rpc_hedges_total[$__range]))",
+          "expr": "sum(increase(rpc_hedge_wins_total{chain=~\"$chain\"}[$__range])) / sum(increase(rpc_hedges_total{chain=~\"$chain\"}[$__range]))",
           "refId": "A",
           "instant": true
         }
@@ -432,7 +455,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (outcome) (rate(rpc_requests_total{method=~\"$method\"}[$__rate_interval])) > 0",
+          "expr": "sum by (outcome) (rate(rpc_requests_total{chain=~\"$chain\",method=~\"$method\"}[$__rate_interval])) > 0",
           "legendFormat": "{{outcome}}",
           "refId": "A",
           "range": true
@@ -442,7 +465,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(rpc_requests_coalesced_total[$__rate_interval]))",
+          "expr": "sum(rate(rpc_requests_coalesced_total{chain=~\"$chain\"}[$__rate_interval]))",
           "legendFormat": "coalesced",
           "refId": "B",
           "range": true
@@ -592,7 +615,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (outcome) (rate(rpc_attempts_total{upstream=~\"$upstream\"}[$__rate_interval])) > 0",
+          "expr": "sum by (outcome) (rate(rpc_attempts_total{chain=~\"$chain\",upstream=~\"$upstream\"}[$__rate_interval])) > 0",
           "legendFormat": "{{outcome}}",
           "refId": "A",
           "range": true
@@ -665,7 +688,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(rpc_request_duration_seconds_bucket{method=~\"$method\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(rpc_request_duration_seconds_bucket{chain=~\"$chain\",method=~\"$method\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A",
           "range": true
@@ -675,7 +698,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpc_request_duration_seconds_bucket{method=~\"$method\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rpc_request_duration_seconds_bucket{chain=~\"$chain\",method=~\"$method\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B",
           "range": true
@@ -685,7 +708,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(rpc_request_duration_seconds_bucket{method=~\"$method\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(rpc_request_duration_seconds_bucket{chain=~\"$chain\",method=~\"$method\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "refId": "C",
           "range": true
@@ -745,7 +768,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, method) (rate(rpc_request_duration_seconds_bucket{method=~\"$method\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, method) (rate(rpc_request_duration_seconds_bucket{chain=~\"$chain\",method=~\"$method\"}[$__rate_interval])))",
           "legendFormat": "{{method}}",
           "refId": "A",
           "range": true
@@ -818,7 +841,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "topk(10, sum by (method) (rate(rpc_requests_total{method=~\"$method\"}[$__rate_interval]))) > 0",
+          "expr": "topk(10, sum by (method) (rate(rpc_requests_total{chain=~\"$chain\",method=~\"$method\"}[$__rate_interval]))) > 0",
           "legendFormat": "{{method}}",
           "refId": "A",
           "range": true
@@ -879,7 +902,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (method) (rate(rpc_requests_total{method=~\"$method\",outcome=\"failed\"}[$__rate_interval])) / sum by (method) (rate(rpc_requests_total{method=~\"$method\"}[$__rate_interval]))",
+          "expr": "sum by (method) (rate(rpc_requests_total{chain=~\"$chain\",method=~\"$method\",outcome=\"failed\"}[$__rate_interval])) / sum by (method) (rate(rpc_requests_total{chain=~\"$chain\",method=~\"$method\"}[$__rate_interval]))",
           "legendFormat": "{{method}}",
           "refId": "A",
           "range": true
@@ -952,7 +975,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.50, sum by (le, upstream) (rate(rpc_attempt_duration_seconds_bucket{upstream=~\"$upstream\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le, upstream) (rate(rpc_attempt_duration_seconds_bucket{chain=~\"$chain\",upstream=~\"$upstream\"}[$__rate_interval])))",
           "legendFormat": "{{upstream}}",
           "refId": "A",
           "range": true
@@ -1012,7 +1035,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, upstream) (rate(rpc_attempt_duration_seconds_bucket{upstream=~\"$upstream\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, upstream) (rate(rpc_attempt_duration_seconds_bucket{chain=~\"$chain\",upstream=~\"$upstream\"}[$__rate_interval])))",
           "legendFormat": "{{upstream}}",
           "refId": "A",
           "range": true
@@ -1072,7 +1095,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, upstream) (rate(rpc_attempt_duration_seconds_bucket{upstream=~\"$upstream\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le, upstream) (rate(rpc_attempt_duration_seconds_bucket{chain=~\"$chain\",upstream=~\"$upstream\"}[$__rate_interval])))",
           "legendFormat": "{{upstream}}",
           "refId": "A",
           "range": true
@@ -1146,7 +1169,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (upstream) (rate(rpc_attempts_total{upstream=~\"$upstream\",outcome!~\"success|abandoned\"}[$__rate_interval])) / sum by (upstream) (rate(rpc_attempts_total{upstream=~\"$upstream\",outcome!=\"abandoned\"}[$__rate_interval]))",
+          "expr": "sum by (upstream) (rate(rpc_attempts_total{chain=~\"$chain\",upstream=~\"$upstream\",outcome!~\"success|abandoned\"}[$__rate_interval])) / sum by (upstream) (rate(rpc_attempts_total{chain=~\"$chain\",upstream=~\"$upstream\",outcome!=\"abandoned\"}[$__rate_interval]))",
           "legendFormat": "{{upstream}}",
           "refId": "A",
           "range": true
@@ -1206,7 +1229,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (upstream, outcome) (rate(rpc_attempts_total{upstream=~\"$upstream\",outcome!~\"success|abandoned\"}[$__rate_interval])) > 0",
+          "expr": "sum by (upstream, outcome) (rate(rpc_attempts_total{chain=~\"$chain\",upstream=~\"$upstream\",outcome!~\"success|abandoned\"}[$__rate_interval])) > 0",
           "legendFormat": "{{upstream}} · {{outcome}}",
           "refId": "A",
           "range": true
@@ -1265,7 +1288,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (upstream) (rate(rpc_failovers_total{upstream=~\"$upstream\"}[$__rate_interval]))",
+          "expr": "sum by (upstream) (rate(rpc_failovers_total{chain=~\"$chain\",upstream=~\"$upstream\"}[$__rate_interval]))",
           "legendFormat": "{{upstream}}",
           "refId": "A",
           "range": true
@@ -1338,7 +1361,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (upstream) (rate(rpc_hedges_total{upstream=~\"$upstream\"}[$__rate_interval]))",
+          "expr": "sum by (upstream) (rate(rpc_hedges_total{chain=~\"$chain\",upstream=~\"$upstream\"}[$__rate_interval]))",
           "legendFormat": "{{upstream}}",
           "refId": "A",
           "range": true
@@ -1399,7 +1422,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (upstream) (rate(rpc_hedge_wins_total{upstream=~\"$upstream\"}[$__rate_interval])) / sum by (upstream) (rate(rpc_hedges_total{upstream=~\"$upstream\"}[$__rate_interval]))",
+          "expr": "sum by (upstream) (rate(rpc_hedge_wins_total{chain=~\"$chain\",upstream=~\"$upstream\"}[$__rate_interval])) / sum by (upstream) (rate(rpc_hedges_total{chain=~\"$chain\",upstream=~\"$upstream\"}[$__rate_interval]))",
           "legendFormat": "{{upstream}}",
           "refId": "A",
           "range": true

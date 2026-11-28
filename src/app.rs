@@ -37,12 +37,14 @@ impl Application {
         chains: Chains,
         tasks: JoinSet<()>,
     ) -> Result<Self> {
-        let first = chains
-            .all()
-            .first()
-            .context("the application needs a chain")?;
-        let collector = Collector::new(first.observer.clone())
-            .context("failed to build the metrics collector")?;
+        let collector = Collector::new(
+            chains
+                .all()
+                .iter()
+                .map(|chain| (chain.name.clone(), chain.observer.clone()))
+                .collect(),
+        )
+        .context("failed to build the metrics collector")?;
 
         let registry = Registry::new();
         registry

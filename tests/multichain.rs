@@ -2,34 +2,15 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use reqwest::StatusCode;
-use rpc_plus_plus::config::{ChainSettings, DeciderKind, Settings, UpstreamSettings};
 use serde_json::{Value, json};
 use wiremock::MockServer;
 
 use rpc_plus_plus::app;
 use tokio_util::sync::CancellationToken;
 
-use crate::common::{mock_rpc_server, rpc, spawn_settings, test_proxy, test_settings};
+use crate::common::{mock_rpc_server, rpc, spawn_settings, test_chain, test_multichain_settings};
 
 mod common;
-
-fn chain(name: &str, chain_id: u64, upstreams: Vec<UpstreamSettings>) -> ChainSettings {
-    let mut proxy = test_proxy();
-    proxy.retry_after_in_secs = 0;
-    ChainSettings {
-        name: name.to_string(),
-        chain_id,
-        upstreams,
-        decider: DeciderKind::RoundRobin,
-        proxy,
-    }
-}
-
-fn settings(chains: Vec<ChainSettings>) -> Settings {
-    let mut settings = test_settings(Vec::new());
-    settings.chains = chains;
-    settings
-}
 
 fn block_number(id: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":"eth_blockNumber","params":[]})
@@ -53,9 +34,9 @@ async fn hits(server: &MockServer) -> usize {
 async fn two_chains() -> (String, MockServer, MockServer) {
     let ethereum = mock_rpc_server::on_chain(1, "0xeth").await;
     let unichain = mock_rpc_server::on_chain(1301, "0xuni").await;
-    let app = spawn_settings(settings(vec![
-        chain("ethereum", 1, vec![rpc("eth", ethereum.uri())]),
-        chain("unichain-sepolia", 1301, vec![rpc("uni", unichain.uri())]),
+    let app = spawn_settings(test_multichain_settings(vec![
+        test_chain("ethereum", 1, vec![rpc("eth", ethereum.uri())]),
+        test_chain("unichain-sepolia", 1301, vec![rpc("uni", unichain.uri())]),
     ]))
     .await;
     (app.addr, ethereum, unichain)
@@ -97,13 +78,13 @@ async fn failover_on_one_chain_leaves_the_other_untouched() {
     let broken = mock_rpc_server::failing(StatusCode::INTERNAL_SERVER_ERROR).await;
     let healthy = mock_rpc_server::on_chain(1, "0xa").await;
     let other = mock_rpc_server::on_chain(2, "0xb").await;
-    let app = spawn_settings(settings(vec![
-        chain(
+    let app = spawn_settings(test_multichain_settings(vec![
+        test_chain(
             "a",
             1,
             vec![rpc("broken", broken.uri()), rpc("healthy", healthy.uri())],
         ),
-        chain("b", 2, vec![rpc("other", other.uri())]),
+        test_chain("b", 2, vec![rpc("other", other.uri())]),
     ]))
     .await;
 
@@ -125,13 +106,13 @@ async fn identical_reads_on_two_chains_never_share_a_call() {
     let a = mock_rpc_server::slow_on_chain(1, "0x1", delay).await;
     let b = mock_rpc_server::slow_on_chain(2, "0x1", delay).await;
     let mut chains = vec![
-        chain("a", 1, vec![rpc("one", a.uri())]),
-        chain("b", 2, vec![rpc("one", b.uri())]),
+        test_chain("a", 1, vec![rpc("one", a.uri())]),
+        test_chain("b", 2, vec![rpc("one", b.uri())]),
     ];
     for chain in &mut chains {
         chain.proxy.dedup.enabled = true;
     }
-    let app = spawn_settings(settings(chains)).await;
+    let app = spawn_settings(test_multichain_settings(chains)).await;
 
     let replies = join_all(
         ["/rpc/a", "/rpc/a", "/rpc/b", "/rpc/b"]
@@ -166,7 +147,7 @@ async fn each_chain_has_its_own_health_probe() {
 async fn an_upstream_on_the_wrong_chain_fails_startup_by_label() {
     let right = mock_rpc_server::on_chain(1, "0x1").await;
     let wrong = mock_rpc_server::on_chain(1301, "0x1").await;
-    let settings = settings(vec![chain(
+    let settings = test_multichain_settings(vec![test_chain(
         "ethereum",
         1,
         vec![rpc("right", right.uri()), rpc("wrong", wrong.uri())],
@@ -188,7 +169,7 @@ async fn an_upstream_that_cannot_tell_its_chain_still_lets_startup_finish() {
     let dead = rpc("dead", "http://127.0.0.1:1");
     let erroring = mock_rpc_server::failing(StatusCode::INTERNAL_SERVER_ERROR).await;
     let unparsable = mock_rpc_server::ok("0xeth").await;
-    let app = spawn_settings(settings(vec![chain(
+    let app = spawn_settings(test_multichain_settings(vec![test_chain(
         "ethereum",
         1,
         vec![
@@ -212,9 +193,9 @@ async fn an_upstream_that_cannot_tell_its_chain_still_lets_startup_finish() {
 async fn every_upstream_of_every_chain_is_asked_once_at_startup() {
     let ethereum = mock_rpc_server::on_chain(1, "0x1").await;
     let unichain = mock_rpc_server::on_chain(1301, "0x1").await;
-    spawn_settings(settings(vec![
-        chain("ethereum", 1, vec![rpc("eth", ethereum.uri())]),
-        chain("unichain-sepolia", 1301, vec![rpc("uni", unichain.uri())]),
+    spawn_settings(test_multichain_settings(vec![
+        test_chain("ethereum", 1, vec![rpc("eth", ethereum.uri())]),
+        test_chain("unichain-sepolia", 1301, vec![rpc("uni", unichain.uri())]),
     ]))
     .await;
 

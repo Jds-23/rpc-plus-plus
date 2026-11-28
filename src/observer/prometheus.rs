@@ -8,9 +8,7 @@ use prometheus::{
 use crate::{
     observer::{
         MetricsObserver,
-        snapshot::{
-            ATTEMPT_BOUNDS, BUCKET_BOUNDS_MICROS, HedgeSnapshot, RequestSnapshot, Snapshot,
-        },
+        snapshot::{ATTEMPT_BOUNDS, BUCKET_BOUNDS_MICROS, RequestSnapshot, Snapshot},
     },
     upstream::call::CallError,
 };
@@ -44,7 +42,7 @@ const ABANDONED: &str = "abandoned";
 const MICROS_PER_SECOND: f64 = 1_000_000.0;
 
 pub struct Collector {
-    observer: Arc<MetricsObserver>,
+    chains: Vec<(Arc<str>, Arc<MetricsObserver>)>,
     attempts_desc: Desc,
     attempts_duration_desc: Desc,
     hedges_desc: Desc,
@@ -57,178 +55,136 @@ pub struct Collector {
 }
 
 impl Collector {
-    pub fn new(observer: Arc<MetricsObserver>) -> prometheus::Result<Self> {
-        let attempts_desc = Desc::new(
-            ATTEMPTS_NAME.to_string(),
-            ATTEMPTS_HELP.to_string(),
-            vec!["outcome".to_string(), "upstream".to_string()],
-            HashMap::new(),
-        )?;
-        let attempts_duration_desc = Desc::new(
-            ATTEMPTS_DURATION_NAME.to_string(),
-            ATTEMPTS_DURATION_HELP.to_string(),
-            vec!["upstream".to_string()],
-            HashMap::new(),
-        )?;
-        let hedges_desc = pair_desc(HEDGES_NAME, HEDGES_HELP)?;
-        let hedge_wins_desc = pair_desc(HEDGE_WINS_NAME, HEDGE_WINS_HELP)?;
-        let failovers_desc = Desc::new(
-            FAILOVERS_NAME.to_string(),
-            FAILOVERS_HELP.to_string(),
-            vec!["upstream".to_string()],
-            HashMap::new(),
-        )?;
-        let coalesced_desc = Desc::new(
-            COALESCED_NAME.to_string(),
-            COALESCED_HELP.to_string(),
-            vec![],
-            HashMap::new(),
-        )?;
-        let requests_desc = Desc::new(
-            REQUESTS_NAME.to_string(),
-            REQUESTS_HELP.to_string(),
-            vec!["method".to_string(), "outcome".to_string()],
-            HashMap::new(),
-        )?;
-        let request_attempts_desc = Desc::new(
-            REQUEST_ATTEMPTS_NAME.to_string(),
-            REQUEST_ATTEMPTS_HELP.to_string(),
-            vec!["method".to_string()],
-            HashMap::new(),
-        )?;
-        let request_duration_desc = Desc::new(
-            REQUEST_DURATION_NAME.to_string(),
-            REQUEST_DURATION_HELP.to_string(),
-            vec!["method".to_string()],
-            HashMap::new(),
-        )?;
+    pub fn new(chains: Vec<(Arc<str>, Arc<MetricsObserver>)>) -> prometheus::Result<Self> {
         Ok(Collector {
-            observer,
-            attempts_desc,
-            attempts_duration_desc,
-            hedges_desc,
-            hedge_wins_desc,
-            failovers_desc,
-            coalesced_desc,
-            requests_desc,
-            request_attempts_desc,
-            request_duration_desc,
+            chains,
+            attempts_desc: desc(ATTEMPTS_NAME, ATTEMPTS_HELP, &["outcome", "upstream"])?,
+            attempts_duration_desc: desc(
+                ATTEMPTS_DURATION_NAME,
+                ATTEMPTS_DURATION_HELP,
+                &["upstream"],
+            )?,
+            hedges_desc: desc(HEDGES_NAME, HEDGES_HELP, &["upstream", "to"])?,
+            hedge_wins_desc: desc(HEDGE_WINS_NAME, HEDGE_WINS_HELP, &["upstream", "to"])?,
+            failovers_desc: desc(FAILOVERS_NAME, FAILOVERS_HELP, &["upstream"])?,
+            coalesced_desc: desc(COALESCED_NAME, COALESCED_HELP, &[])?,
+            requests_desc: desc(REQUESTS_NAME, REQUESTS_HELP, &["method", "outcome"])?,
+            request_attempts_desc: desc(REQUEST_ATTEMPTS_NAME, REQUEST_ATTEMPTS_HELP, &["method"])?,
+            request_duration_desc: desc(REQUEST_DURATION_NAME, REQUEST_DURATION_HELP, &["method"])?,
         })
     }
 }
 
 impl PrometheusCollector for Collector {
     fn collect(&self) -> Vec<prometheus::proto::MetricFamily> {
-        let snapshots = &self.observer.snapshots();
-        if snapshots.is_empty() {
-            return vec![];
+        let mut attempts = Vec::new();
+        let mut durations = Vec::new();
+        let mut hedges = Vec::new();
+        let mut hedge_wins = Vec::new();
+        let mut failovers = Vec::new();
+        let mut coalesced = Vec::new();
+        let mut requests = Vec::new();
+        let mut request_attempts = Vec::new();
+        let mut request_durations = Vec::new();
+
+        for (chain, observer) in &self.chains {
+            let chain = &**chain;
+            for (upstream, snapshot) in &observer.snapshots() {
+                attempts.extend(outcomes(snapshot).into_iter().map(|(outcome, value)| {
+                    counter_metric(chain, upstream.as_str(), outcome, value)
+                }));
+                durations.push(histogram_metric(chain, upstream.as_str(), snapshot));
+            }
+
+            for (overtaken, to, hedge) in &observer.hedge_snapshots() {
+                hedges.push(pair_counter_metric(
+                    chain,
+                    overtaken.as_str(),
+                    to.as_str(),
+                    hedge.started,
+                ));
+                hedge_wins.push(pair_counter_metric(
+                    chain,
+                    overtaken.as_str(),
+                    to.as_str(),
+                    hedge.won,
+                ));
+            }
+
+            failovers.extend(
+                observer.failovers().into_iter().map(|(upstream, count)| {
+                    upstream_counter_metric(chain, upstream.as_str(), count)
+                }),
+            );
+
+            coalesced.push(chain_counter_metric(chain, observer.coalesced()));
+
+            for (method, request) in observer
+                .requests()
+                .into_iter()
+                .filter(|(_, request)| request.answered + request.failed > 0)
+            {
+                requests.push(request_counter_metric(
+                    chain,
+                    method,
+                    SUCCESS,
+                    request.answered,
+                ));
+                requests.push(request_counter_metric(
+                    chain,
+                    method,
+                    FAILED,
+                    request.failed,
+                ));
+                request_attempts.push(attempts_histogram_metric(chain, method, &request));
+                request_durations.push(duration_histogram_metric(
+                    vec![label("chain", chain), label("method", method)],
+                    request.duration_buckets,
+                    request.answered + request.failed,
+                    request.duration_micros_total,
+                ));
+            }
         }
 
-        let metrics = snapshots
-            .iter()
-            .flat_map(|(upstream, snapshot)| {
-                outcomes(snapshot)
-                    .into_iter()
-                    .map(|(outcome, value)| counter_metric(upstream.as_str(), outcome, value))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-
-        let durations = snapshots
-            .iter()
-            .map(|(upstream, snapshot)| histogram_metric(upstream.as_str(), snapshot))
-            .collect();
-
-        let hedges = self.observer.hedge_snapshots();
-        let requests: Vec<_> = self
-            .observer
-            .requests()
-            .into_iter()
-            .filter(|(_, request)| request.answered + request.failed > 0)
-            .collect();
-        let per_pair = |count: fn(&HedgeSnapshot) -> u64| {
-            hedges
-                .iter()
-                .map(|(overtaken, to, hedge)| {
-                    pair_counter_metric(overtaken.as_str(), to.as_str(), count(hedge))
-                })
-                .collect()
-        };
-
         vec![
-            family(ATTEMPTS_NAME, ATTEMPTS_HELP, MetricType::COUNTER, metrics),
+            family(ATTEMPTS_NAME, ATTEMPTS_HELP, MetricType::COUNTER, attempts),
             family(
                 ATTEMPTS_DURATION_NAME,
                 ATTEMPTS_DURATION_HELP,
                 MetricType::HISTOGRAM,
                 durations,
             ),
-            family(
-                HEDGES_NAME,
-                HEDGES_HELP,
-                MetricType::COUNTER,
-                per_pair(|hedge| hedge.started),
-            ),
+            family(HEDGES_NAME, HEDGES_HELP, MetricType::COUNTER, hedges),
             family(
                 HEDGE_WINS_NAME,
                 HEDGE_WINS_HELP,
                 MetricType::COUNTER,
-                per_pair(|hedge| hedge.won),
+                hedge_wins,
             ),
             family(
                 FAILOVERS_NAME,
                 FAILOVERS_HELP,
                 MetricType::COUNTER,
-                self.observer
-                    .failovers()
-                    .into_iter()
-                    .map(|(upstream, count)| upstream_counter_metric(upstream.as_str(), count))
-                    .collect(),
+                failovers,
             ),
             family(
                 COALESCED_NAME,
                 COALESCED_HELP,
                 MetricType::COUNTER,
-                vec![unlabelled_counter_metric(self.observer.coalesced())],
+                coalesced,
             ),
-            family(
-                REQUESTS_NAME,
-                REQUESTS_HELP,
-                MetricType::COUNTER,
-                requests
-                    .iter()
-                    .flat_map(|(method, request)| {
-                        [
-                            request_counter_metric(method, SUCCESS, request.answered),
-                            request_counter_metric(method, FAILED, request.failed),
-                        ]
-                    })
-                    .collect(),
-            ),
+            family(REQUESTS_NAME, REQUESTS_HELP, MetricType::COUNTER, requests),
             family(
                 REQUEST_ATTEMPTS_NAME,
                 REQUEST_ATTEMPTS_HELP,
                 MetricType::HISTOGRAM,
-                requests
-                    .iter()
-                    .map(|(method, request)| attempts_histogram_metric(method, request))
-                    .collect(),
+                request_attempts,
             ),
             family(
                 REQUEST_DURATION_NAME,
                 REQUEST_DURATION_HELP,
                 MetricType::HISTOGRAM,
-                requests
-                    .iter()
-                    .map(|(method, request)| {
-                        duration_histogram_metric(
-                            label("method", method),
-                            request.duration_buckets,
-                            request.answered + request.failed,
-                            request.duration_micros_total,
-                        )
-                    })
-                    .collect(),
+                request_durations,
             ),
         ]
     }
@@ -247,11 +203,14 @@ impl PrometheusCollector for Collector {
     }
 }
 
-fn pair_desc(name: &str, help: &str) -> prometheus::Result<Desc> {
+fn desc(name: &str, help: &str, labels: &[&str]) -> prometheus::Result<Desc> {
     Desc::new(
         name.to_string(),
         help.to_string(),
-        vec!["upstream".to_string(), "to".to_string()],
+        std::iter::once("chain")
+            .chain(labels.iter().copied())
+            .map(String::from)
+            .collect(),
         HashMap::new(),
     )
 }
@@ -285,9 +244,9 @@ fn label(name: &str, value: &str) -> LabelPair {
     }
 }
 
-fn histogram_metric(upstream: &str, snapshot: &Snapshot) -> Metric {
+fn histogram_metric(chain: &str, upstream: &str, snapshot: &Snapshot) -> Metric {
     duration_histogram_metric(
-        label("upstream", upstream),
+        vec![label("chain", chain), label("upstream", upstream)],
         snapshot.buckets,
         attempts(snapshot),
         snapshot.duration_micros_total,
@@ -295,7 +254,7 @@ fn histogram_metric(upstream: &str, snapshot: &Snapshot) -> Metric {
 }
 
 fn duration_histogram_metric(
-    label: LabelPair,
+    labels: Vec<LabelPair>,
     buckets: [u64; BUCKET_BOUNDS_MICROS.len()],
     count: u64,
     total_micros: u64,
@@ -311,7 +270,7 @@ fn duration_histogram_metric(
         .collect();
 
     Metric {
-        label: vec![label],
+        label: labels,
         histogram: Histogram {
             sample_count: Some(count),
             sample_sum: Some(total_micros as f64 / MICROS_PER_SECOND),
@@ -323,7 +282,7 @@ fn duration_histogram_metric(
     }
 }
 
-fn attempts_histogram_metric(method: &str, requests: &RequestSnapshot) -> Metric {
+fn attempts_histogram_metric(chain: &str, method: &str, requests: &RequestSnapshot) -> Metric {
     let buckets = ATTEMPT_BOUNDS
         .iter()
         .zip(cumulative(requests.attempt_buckets))
@@ -335,7 +294,7 @@ fn attempts_histogram_metric(method: &str, requests: &RequestSnapshot) -> Metric
         .collect();
 
     Metric {
-        label: vec![label("method", method)],
+        label: vec![label("chain", chain), label("method", method)],
         histogram: Histogram {
             sample_count: Some(requests.answered + requests.failed),
             sample_sum: Some(requests.attempts_total as f64),
@@ -359,9 +318,13 @@ fn attempts(snapshot: &Snapshot) -> u64 {
     outcomes(snapshot).into_iter().map(|(_, count)| count).sum()
 }
 
-fn pair_counter_metric(upstream: &str, to: &str, value: u64) -> Metric {
+fn pair_counter_metric(chain: &str, upstream: &str, to: &str, value: u64) -> Metric {
     Metric {
-        label: vec![label("upstream", upstream), label("to", to)],
+        label: vec![
+            label("chain", chain),
+            label("upstream", upstream),
+            label("to", to),
+        ],
         counter: Counter {
             value: Some(value as f64),
             ..Default::default()
@@ -371,9 +334,13 @@ fn pair_counter_metric(upstream: &str, to: &str, value: u64) -> Metric {
     }
 }
 
-fn request_counter_metric(method: &str, outcome: &str, value: u64) -> Metric {
+fn request_counter_metric(chain: &str, method: &str, outcome: &str, value: u64) -> Metric {
     Metric {
-        label: vec![label("method", method), label("outcome", outcome)],
+        label: vec![
+            label("chain", chain),
+            label("method", method),
+            label("outcome", outcome),
+        ],
         counter: Counter {
             value: Some(value as f64),
             ..Default::default()
@@ -383,9 +350,9 @@ fn request_counter_metric(method: &str, outcome: &str, value: u64) -> Metric {
     }
 }
 
-fn upstream_counter_metric(upstream: &str, value: u64) -> Metric {
+fn upstream_counter_metric(chain: &str, upstream: &str, value: u64) -> Metric {
     Metric {
-        label: vec![label("upstream", upstream)],
+        label: vec![label("chain", chain), label("upstream", upstream)],
         counter: Counter {
             value: Some(value as f64),
             ..Default::default()
@@ -395,8 +362,9 @@ fn upstream_counter_metric(upstream: &str, value: u64) -> Metric {
     }
 }
 
-fn unlabelled_counter_metric(value: u64) -> Metric {
+fn chain_counter_metric(chain: &str, value: u64) -> Metric {
     Metric {
+        label: vec![label("chain", chain)],
         counter: Counter {
             value: Some(value as f64),
             ..Default::default()
@@ -406,9 +374,13 @@ fn unlabelled_counter_metric(value: u64) -> Metric {
     }
 }
 
-fn counter_metric(upstream: &str, outcome: &str, value: u64) -> Metric {
+fn counter_metric(chain: &str, upstream: &str, outcome: &str, value: u64) -> Metric {
     Metric {
-        label: vec![label("outcome", outcome), label("upstream", upstream)],
+        label: vec![
+            label("chain", chain),
+            label("outcome", outcome),
+            label("upstream", upstream),
+        ],
         counter: Counter {
             value: Some(value as f64),
             ..Default::default()
@@ -443,38 +415,44 @@ mod tests {
 
     const EXPECTED: &str = r#"# HELP rpc_attempts_total Total upstream call attempts by outcome
 # TYPE rpc_attempts_total counter
-rpc_attempts_total{outcome="success",upstream="alpha"} 1
-rpc_attempts_total{outcome="unreachable",upstream="alpha"} 2
-rpc_attempts_total{outcome="read_failed",upstream="alpha"} 1
-rpc_attempts_total{outcome="error_status",upstream="alpha"} 0
-rpc_attempts_total{outcome="rpc_error",upstream="alpha"} 1
-rpc_attempts_total{outcome="rpc_caller_fault",upstream="alpha"} 0
-rpc_attempts_total{outcome="abandoned",upstream="alpha"} 1
-rpc_attempts_total{outcome="success",upstream="zulu"} 0
-rpc_attempts_total{outcome="unreachable",upstream="zulu"} 0
-rpc_attempts_total{outcome="read_failed",upstream="zulu"} 0
-rpc_attempts_total{outcome="error_status",upstream="zulu"} 0
-rpc_attempts_total{outcome="rpc_error",upstream="zulu"} 0
-rpc_attempts_total{outcome="rpc_caller_fault",upstream="zulu"} 0
-rpc_attempts_total{outcome="abandoned",upstream="zulu"} 0
+rpc_attempts_total{chain="main",outcome="success",upstream="alpha"} 1
+rpc_attempts_total{chain="main",outcome="unreachable",upstream="alpha"} 2
+rpc_attempts_total{chain="main",outcome="read_failed",upstream="alpha"} 1
+rpc_attempts_total{chain="main",outcome="error_status",upstream="alpha"} 0
+rpc_attempts_total{chain="main",outcome="rpc_error",upstream="alpha"} 1
+rpc_attempts_total{chain="main",outcome="rpc_caller_fault",upstream="alpha"} 0
+rpc_attempts_total{chain="main",outcome="abandoned",upstream="alpha"} 1
+rpc_attempts_total{chain="main",outcome="success",upstream="zulu"} 0
+rpc_attempts_total{chain="main",outcome="unreachable",upstream="zulu"} 0
+rpc_attempts_total{chain="main",outcome="read_failed",upstream="zulu"} 0
+rpc_attempts_total{chain="main",outcome="error_status",upstream="zulu"} 0
+rpc_attempts_total{chain="main",outcome="rpc_error",upstream="zulu"} 0
+rpc_attempts_total{chain="main",outcome="rpc_caller_fault",upstream="zulu"} 0
+rpc_attempts_total{chain="main",outcome="abandoned",upstream="zulu"} 0
 "#;
 
     const EXPECTED_DURATION: &str = r#"# HELP rpc_attempt_duration_seconds Rpc attempt duration in seconds
 # TYPE rpc_attempt_duration_seconds histogram
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="0.005"} 0
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="0.01"} 0
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="0.025"} 0
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="0.05"} 0
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="0.1"} 1
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="0.25"} 1
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="0.5"} 1
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="1"} 1
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="3"} 1
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="5"} 1
-rpc_attempt_duration_seconds_bucket{upstream="alpha",le="+Inf"} 1
-rpc_attempt_duration_seconds_sum{upstream="alpha"} 0.1
-rpc_attempt_duration_seconds_count{upstream="alpha"} 1
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="0.005"} 0
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="0.01"} 0
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="0.025"} 0
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="0.05"} 0
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="0.1"} 1
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="0.25"} 1
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="0.5"} 1
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="1"} 1
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="3"} 1
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="5"} 1
+rpc_attempt_duration_seconds_bucket{chain="main",upstream="alpha",le="+Inf"} 1
+rpc_attempt_duration_seconds_sum{chain="main",upstream="alpha"} 0.1
+rpc_attempt_duration_seconds_count{chain="main",upstream="alpha"} 1
 "#;
+
+    const CHAIN: &str = "main";
+
+    fn collector(observer: &Arc<MetricsObserver>) -> Collector {
+        Collector::new(vec![(Arc::from(CHAIN), observer.clone())]).unwrap()
+    }
 
     fn encode(families: &[MetricFamily], name: &str) -> String {
         let wanted: Vec<MetricFamily> = families
@@ -491,7 +469,7 @@ rpc_attempt_duration_seconds_count{upstream="alpha"} 1
         let zulu = UpstreamId::new("zulu");
         let alpha = UpstreamId::new("alpha");
         let observer = Arc::new(MetricsObserver::new(vec![zulu.clone(), alpha.clone()]));
-        let collector = Collector::new(observer.clone()).unwrap();
+        let collector = collector(&observer);
 
         observer.record(
             &alpha,
@@ -548,22 +526,27 @@ rpc_attempt_duration_seconds_count{upstream="alpha"} 1
     }
 
     #[test]
-    fn test_collect_is_empty_without_upstreams() {
-        let observer = Arc::new(MetricsObserver::new(vec![]));
-        let collector = Collector::new(observer.clone()).unwrap();
-        assert!(collector.collect().is_empty());
+    fn test_collect_has_no_series_without_chains() {
+        let collector = Collector::new(vec![]).unwrap();
+
+        assert!(
+            collector
+                .collect()
+                .iter()
+                .all(|family| family.get_metric().is_empty())
+        );
     }
 
     const EXPECTED_HEDGES: &str = r#"# HELP rpc_hedges_total Hedge calls started because this upstream passed its hedge_after, by the upstream hedged to
 # TYPE rpc_hedges_total counter
-rpc_hedges_total{upstream="alpha",to="zulu"} 2
-rpc_hedges_total{upstream="zulu",to="alpha"} 0
+rpc_hedges_total{chain="main",upstream="alpha",to="zulu"} 2
+rpc_hedges_total{chain="main",upstream="zulu",to="alpha"} 0
 "#;
 
     const EXPECTED_HEDGE_WINS: &str = r#"# HELP rpc_hedge_wins_total Hedge calls that overtook this upstream and answered first, by the upstream hedged to
 # TYPE rpc_hedge_wins_total counter
-rpc_hedge_wins_total{upstream="alpha",to="zulu"} 1
-rpc_hedge_wins_total{upstream="zulu",to="alpha"} 0
+rpc_hedge_wins_total{chain="main",upstream="alpha",to="zulu"} 1
+rpc_hedge_wins_total{chain="main",upstream="zulu",to="alpha"} 0
 "#;
 
     #[test]
@@ -571,7 +554,7 @@ rpc_hedge_wins_total{upstream="zulu",to="alpha"} 0
         let zulu = UpstreamId::new("zulu");
         let alpha = UpstreamId::new("alpha");
         let observer = Arc::new(MetricsObserver::new(vec![zulu.clone(), alpha.clone()]));
-        let collector = Collector::new(observer.clone()).unwrap();
+        let collector = collector(&observer);
 
         observer.record_hedge(&alpha, &zulu);
         observer.record_hedge(&alpha, &zulu);
@@ -585,8 +568,8 @@ rpc_hedge_wins_total{upstream="zulu",to="alpha"} 0
 
     const EXPECTED_FAILOVERS: &str = r#"# HELP rpc_failovers_total Times the ranking moved past this upstream after a retryable failure
 # TYPE rpc_failovers_total counter
-rpc_failovers_total{upstream="alpha"} 2
-rpc_failovers_total{upstream="zulu"} 0
+rpc_failovers_total{chain="main",upstream="alpha"} 2
+rpc_failovers_total{chain="main",upstream="zulu"} 0
 "#;
 
     #[test]
@@ -594,7 +577,7 @@ rpc_failovers_total{upstream="zulu"} 0
         let zulu = UpstreamId::new("zulu");
         let alpha = UpstreamId::new("alpha");
         let observer = Arc::new(MetricsObserver::new(vec![zulu, alpha.clone()]));
-        let collector = Collector::new(observer.clone()).unwrap();
+        let collector = collector(&observer);
 
         observer.record_failover(&alpha);
         observer.record_failover(&alpha);
@@ -607,17 +590,23 @@ rpc_failovers_total{upstream="zulu"} 0
 
     const EXPECTED_COALESCED: &str = r#"# HELP rpc_requests_coalesced_total Requests answered by another request's flight
 # TYPE rpc_requests_coalesced_total counter
-rpc_requests_coalesced_total 2
+rpc_requests_coalesced_total{chain="main"} 2
+rpc_requests_coalesced_total{chain="other"} 1
 "#;
 
     #[test]
-    fn coalesced_requests_are_one_unlabelled_counter() {
-        let alpha = UpstreamId::new("alpha");
-        let observer = Arc::new(MetricsObserver::new(vec![alpha]));
-        let collector = Collector::new(observer.clone()).unwrap();
+    fn coalesced_requests_are_one_counter_per_chain() {
+        let observer = Arc::new(MetricsObserver::new(vec![UpstreamId::new("alpha")]));
+        let other = Arc::new(MetricsObserver::new(vec![UpstreamId::new("alpha")]));
+        let collector = Collector::new(vec![
+            (Arc::from(CHAIN), observer.clone()),
+            (Arc::from("other"), other.clone()),
+        ])
+        .unwrap();
 
         observer.record_coalesced();
         observer.record_coalesced();
+        other.record_coalesced();
 
         assert_eq!(
             encode(&collector.collect(), COALESCED_NAME),
@@ -629,10 +618,11 @@ rpc_requests_coalesced_total 2
     fn coalesced_reads_zero_before_any_flight() {
         let alpha = UpstreamId::new("alpha");
         let observer = Arc::new(MetricsObserver::new(vec![alpha]));
-        let collector = Collector::new(observer).unwrap();
+        let collector = collector(&observer);
 
         assert!(
-            encode(&collector.collect(), COALESCED_NAME).contains("rpc_requests_coalesced_total 0")
+            encode(&collector.collect(), COALESCED_NAME)
+                .contains(r#"rpc_requests_coalesced_total{chain="main"} 0"#)
         );
     }
 
@@ -642,7 +632,7 @@ rpc_requests_coalesced_total 2
             UpstreamId::new("alpha"),
             UpstreamId::new("zulu"),
         ]));
-        let collector = Collector::new(observer.clone()).unwrap();
+        let collector = collector(&observer);
 
         let mut advertised: Vec<String> = collector
             .desc()
@@ -662,67 +652,67 @@ rpc_requests_coalesced_total 2
 
     const EXPECTED_REQUESTS: &str = r#"# HELP rpc_requests_total Requests that ran their own upstream ranking, by method and outcome
 # TYPE rpc_requests_total counter
-rpc_requests_total{method="eth_call",outcome="success"} 2
-rpc_requests_total{method="eth_call",outcome="failed"} 1
-rpc_requests_total{method="other",outcome="success"} 0
-rpc_requests_total{method="other",outcome="failed"} 1
+rpc_requests_total{chain="main",method="eth_call",outcome="success"} 2
+rpc_requests_total{chain="main",method="eth_call",outcome="failed"} 1
+rpc_requests_total{chain="main",method="other",outcome="success"} 0
+rpc_requests_total{chain="main",method="other",outcome="failed"} 1
 "#;
 
     const EXPECTED_REQUEST_ATTEMPTS: &str = r#"# HELP rpc_request_attempts Upstream attempts per request, hedges included; above 1 means failover or a hedge
 # TYPE rpc_request_attempts histogram
-rpc_request_attempts_bucket{method="eth_call",le="1"} 1
-rpc_request_attempts_bucket{method="eth_call",le="2"} 2
-rpc_request_attempts_bucket{method="eth_call",le="3"} 3
-rpc_request_attempts_bucket{method="eth_call",le="5"} 3
-rpc_request_attempts_bucket{method="eth_call",le="10"} 3
-rpc_request_attempts_bucket{method="eth_call",le="+Inf"} 3
-rpc_request_attempts_sum{method="eth_call"} 6
-rpc_request_attempts_count{method="eth_call"} 3
-rpc_request_attempts_bucket{method="other",le="1"} 1
-rpc_request_attempts_bucket{method="other",le="2"} 1
-rpc_request_attempts_bucket{method="other",le="3"} 1
-rpc_request_attempts_bucket{method="other",le="5"} 1
-rpc_request_attempts_bucket{method="other",le="10"} 1
-rpc_request_attempts_bucket{method="other",le="+Inf"} 1
-rpc_request_attempts_sum{method="other"} 1
-rpc_request_attempts_count{method="other"} 1
+rpc_request_attempts_bucket{chain="main",method="eth_call",le="1"} 1
+rpc_request_attempts_bucket{chain="main",method="eth_call",le="2"} 2
+rpc_request_attempts_bucket{chain="main",method="eth_call",le="3"} 3
+rpc_request_attempts_bucket{chain="main",method="eth_call",le="5"} 3
+rpc_request_attempts_bucket{chain="main",method="eth_call",le="10"} 3
+rpc_request_attempts_bucket{chain="main",method="eth_call",le="+Inf"} 3
+rpc_request_attempts_sum{chain="main",method="eth_call"} 6
+rpc_request_attempts_count{chain="main",method="eth_call"} 3
+rpc_request_attempts_bucket{chain="main",method="other",le="1"} 1
+rpc_request_attempts_bucket{chain="main",method="other",le="2"} 1
+rpc_request_attempts_bucket{chain="main",method="other",le="3"} 1
+rpc_request_attempts_bucket{chain="main",method="other",le="5"} 1
+rpc_request_attempts_bucket{chain="main",method="other",le="10"} 1
+rpc_request_attempts_bucket{chain="main",method="other",le="+Inf"} 1
+rpc_request_attempts_sum{chain="main",method="other"} 1
+rpc_request_attempts_count{chain="main",method="other"} 1
 "#;
 
     const EXPECTED_REQUEST_DURATION: &str = r#"# HELP rpc_request_duration_seconds Time from receiving a request to its answer, failovers and hedges included, by method
 # TYPE rpc_request_duration_seconds histogram
-rpc_request_duration_seconds_bucket{method="eth_call",le="0.005"} 0
-rpc_request_duration_seconds_bucket{method="eth_call",le="0.01"} 0
-rpc_request_duration_seconds_bucket{method="eth_call",le="0.025"} 0
-rpc_request_duration_seconds_bucket{method="eth_call",le="0.05"} 1
-rpc_request_duration_seconds_bucket{method="eth_call",le="0.1"} 2
-rpc_request_duration_seconds_bucket{method="eth_call",le="0.25"} 2
-rpc_request_duration_seconds_bucket{method="eth_call",le="0.5"} 2
-rpc_request_duration_seconds_bucket{method="eth_call",le="1"} 2
-rpc_request_duration_seconds_bucket{method="eth_call",le="3"} 2
-rpc_request_duration_seconds_bucket{method="eth_call",le="5"} 3
-rpc_request_duration_seconds_bucket{method="eth_call",le="+Inf"} 3
-rpc_request_duration_seconds_sum{method="eth_call"} 3.32
-rpc_request_duration_seconds_count{method="eth_call"} 3
-rpc_request_duration_seconds_bucket{method="other",le="0.005"} 1
-rpc_request_duration_seconds_bucket{method="other",le="0.01"} 1
-rpc_request_duration_seconds_bucket{method="other",le="0.025"} 1
-rpc_request_duration_seconds_bucket{method="other",le="0.05"} 1
-rpc_request_duration_seconds_bucket{method="other",le="0.1"} 1
-rpc_request_duration_seconds_bucket{method="other",le="0.25"} 1
-rpc_request_duration_seconds_bucket{method="other",le="0.5"} 1
-rpc_request_duration_seconds_bucket{method="other",le="1"} 1
-rpc_request_duration_seconds_bucket{method="other",le="3"} 1
-rpc_request_duration_seconds_bucket{method="other",le="5"} 1
-rpc_request_duration_seconds_bucket{method="other",le="+Inf"} 1
-rpc_request_duration_seconds_sum{method="other"} 0.002
-rpc_request_duration_seconds_count{method="other"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="0.005"} 0
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="0.01"} 0
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="0.025"} 0
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="0.05"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="0.1"} 2
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="0.25"} 2
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="0.5"} 2
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="1"} 2
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="3"} 2
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="5"} 3
+rpc_request_duration_seconds_bucket{chain="main",method="eth_call",le="+Inf"} 3
+rpc_request_duration_seconds_sum{chain="main",method="eth_call"} 3.32
+rpc_request_duration_seconds_count{chain="main",method="eth_call"} 3
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="0.005"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="0.01"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="0.025"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="0.05"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="0.1"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="0.25"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="0.5"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="1"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="3"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="5"} 1
+rpc_request_duration_seconds_bucket{chain="main",method="other",le="+Inf"} 1
+rpc_request_duration_seconds_sum{chain="main",method="other"} 0.002
+rpc_request_duration_seconds_count{chain="main",method="other"} 1
 "#;
 
     #[test]
     fn requests_render_by_outcome_and_attempts() {
         let alpha = UpstreamId::new("alpha");
         let observer = Arc::new(MetricsObserver::new(vec![alpha]));
-        let collector = Collector::new(observer.clone()).unwrap();
+        let collector = collector(&observer);
 
         observer.record_request("eth_call", true, 1, Duration::from_millis(40));
         observer.record_request("eth_call", true, 2, Duration::from_millis(80));
@@ -746,7 +736,7 @@ rpc_request_duration_seconds_count{method="other"} 1
     fn the_duration_ladder_renders_in_seconds() {
         let alpha = UpstreamId::new("alpha");
         let observer = Arc::new(MetricsObserver::new(vec![alpha.clone()]));
-        let collector = Collector::new(observer.clone()).unwrap();
+        let collector = collector(&observer);
 
         observer.record(
             &alpha,
@@ -765,7 +755,7 @@ rpc_request_duration_seconds_count{method="other"} 1
     fn the_inf_bucket_is_derived_and_matches_the_count() {
         let alpha = UpstreamId::new("alpha");
         let observer = Arc::new(MetricsObserver::new(vec![alpha.clone()]));
-        let collector = Collector::new(observer.clone()).unwrap();
+        let collector = collector(&observer);
 
         observer.record(
             &alpha,
@@ -788,10 +778,13 @@ rpc_request_duration_seconds_count{method="other"} 1
 
         let actual = encode(&collector.collect(), ATTEMPTS_DURATION_NAME);
 
-        let top = sample(&actual, r#"_bucket{upstream="alpha",le="5"}"#);
-        let inf = sample(&actual, r#"_bucket{upstream="alpha",le="+Inf"}"#);
-        let count = sample(&actual, r#"_count{upstream="alpha"}"#);
-        let sum = sample(&actual, r#"_sum{upstream="alpha"}"#);
+        let top = sample(&actual, r#"_bucket{chain="main",upstream="alpha",le="5"}"#);
+        let inf = sample(
+            &actual,
+            r#"_bucket{chain="main",upstream="alpha",le="+Inf"}"#,
+        );
+        let count = sample(&actual, r#"_count{chain="main",upstream="alpha"}"#);
+        let sum = sample(&actual, r#"_sum{chain="main",upstream="alpha"}"#);
 
         assert_eq!(inf, count, "+Inf must carry every attempt");
         assert_eq!(count, 2.0);

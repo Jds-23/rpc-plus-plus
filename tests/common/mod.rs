@@ -57,6 +57,24 @@ pub fn test_settings(upstreams: Vec<UpstreamSettings>) -> Settings {
     }
 }
 
+pub fn test_chain(name: &str, chain_id: u64, upstreams: Vec<UpstreamSettings>) -> ChainSettings {
+    let mut proxy = test_proxy();
+    proxy.retry_after_in_secs = 0;
+    ChainSettings {
+        name: name.to_string(),
+        chain_id,
+        upstreams,
+        decider: DeciderKind::RoundRobin,
+        proxy,
+    }
+}
+
+pub fn test_multichain_settings(chains: Vec<ChainSettings>) -> Settings {
+    let mut settings = test_settings(Vec::new());
+    settings.chains = chains;
+    settings
+}
+
 pub fn rpc(label: &str, url: impl Into<String>) -> UpstreamSettings {
     UpstreamSettings {
         label: label.to_string(),

@@ -1,20 +1,22 @@
 # Metrics and dashboard reference
 
-`GET /metrics` serves Prometheus metrics. `GET /healthz` is the readiness probe: it returns `OK`, or 503 `NOT READY` when the decider reports that no upstream is usable. `GET /livez` always returns `OK`.
+`GET /metrics` serves Prometheus metrics. `GET /healthz` is the readiness probe: it returns `OK` while any chain is ready, or 503 `NOT READY` when no chain's decider reports a usable upstream. `GET /healthz/{chain}` probes one chain, by name or chain ID, and returns 404 for an unknown chain. `GET /livez` always returns `OK`.
 
 ## Metrics
 
 | Metric | Labels | Counts |
 |---|---|---|
-| `rpc_requests_total` | `method`, `outcome` | Each request that ran its own upstream ranking, once, however it ended. |
-| `rpc_requests_coalesced_total` | none | Each request that dedup answered with another request's call. |
-| `rpc_request_attempts` | `method` | The number of upstream calls that one ranking made. With hedging on, a hedge is an attempt. |
-| `rpc_request_duration_seconds` | `method` | The time of one ranking, from the request to its answer. Failovers and hedges are included. |
-| `rpc_attempts_total` | `upstream`, `outcome` | Each upstream call by its result. |
-| `rpc_attempt_duration_seconds` | `upstream` | The time of one upstream call. |
-| `rpc_failovers_total` | `upstream` | Each time the ranking moved past that upstream after a retryable failure. Hedges are not counted. |
-| `rpc_hedges_total` | `upstream`, `to` | Each hedge, by the slow `upstream` and the upstream it hedged `to`. |
-| `rpc_hedge_wins_total` | `upstream`, `to` | Each hedge that answered first. |
+| `rpc_requests_total` | `chain`, `method`, `outcome` | Each request that ran its own upstream ranking, once, however it ended. |
+| `rpc_requests_coalesced_total` | `chain` | Each request that dedup answered with another request's call. |
+| `rpc_request_attempts` | `chain`, `method` | The number of upstream calls that one ranking made. With hedging on, a hedge is an attempt. |
+| `rpc_request_duration_seconds` | `chain`, `method` | The time of one ranking, from the request to its answer. Failovers and hedges are included. |
+| `rpc_attempts_total` | `chain`, `upstream`, `outcome` | Each upstream call by its result. |
+| `rpc_attempt_duration_seconds` | `chain`, `upstream` | The time of one upstream call. |
+| `rpc_failovers_total` | `chain`, `upstream` | Each time the ranking moved past that upstream after a retryable failure. Hedges are not counted. |
+| `rpc_hedges_total` | `chain`, `upstream`, `to` | Each hedge, by the slow `upstream` and the upstream it hedged `to`. |
+| `rpc_hedge_wins_total` | `chain`, `upstream`, `to` | Each hedge that answered first. |
+
+Every series carries the `chain` label, set to the chain's configured name.
 
 A rejected batch counts in no metric.
 
