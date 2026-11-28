@@ -12,7 +12,7 @@ async fn metrics_expose_what_the_proxy_did() {
     let client = reqwest::Client::new();
 
     client
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}))
         .send()
         .await

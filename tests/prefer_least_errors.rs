@@ -38,7 +38,7 @@ async fn the_decider_scores_from_the_observer_the_proxy_writes_to() {
     let client = reqwest::Client::new();
     let send = || async {
         let res = client
-            .post(format!("{addr}/rpc"))
+            .post(format!("{addr}/rpc/test"))
             .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}))
             .send()
             .await

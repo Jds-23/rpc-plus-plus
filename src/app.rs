@@ -3,16 +3,20 @@ use std::{sync::Arc, time::Duration};
 use anyhow::{Context, Result};
 use axum::Router;
 use prometheus::Registry;
+use reqwest::Client;
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::{ApplicationSettings, DeciderKind, Settings},
+    config::{ApplicationSettings, ChainSettings, DeciderKind, ProxySettings, Settings},
     decider::{
         Decider, least_latency::LeastLatency, prefer_least_errors::PreferLeastErrors,
         round_robin::RoundRobin,
     },
-    http,
+    http::{
+        self,
+        chains::{Chain, Chains},
+    },
     observer::{MetricsObserver, prometheus::Collector},
     proxy::{Dispatch, Pipeline},
     upstream::{Upstream, build_all, build_http_client},
@@ -30,35 +34,24 @@ impl Application {
     #[builder(finish_fn = build)]
     pub async fn new(
         settings: ApplicationSettings,
-        observer: Arc<MetricsObserver>,
-        decider: Arc<dyn Decider>,
+        chains: Chains,
         tasks: JoinSet<()>,
     ) -> Result<Self> {
-        let collector =
-            Collector::new(observer.clone()).context("failed to build the metrics collector")?;
+        let first = chains
+            .all()
+            .first()
+            .context("the application needs a chain")?;
+        let collector = Collector::new(first.observer.clone())
+            .context("failed to build the metrics collector")?;
 
         let registry = Registry::new();
         registry
             .register(Box::new(collector))
             .context("failed to register the metrics collector")?;
 
-        let upstream_count = decider.upstream_len();
-
-        let pipeline = Pipeline::builder()
-            .decider(decider)
-            .observer(observer)
-            .max_attempt(settings.proxy.max_attempt)
-            .retry_after(Duration::from_secs(settings.proxy.retry_after_in_secs))
-            .dispatch(if settings.proxy.hedge.enabled {
-                Dispatch::Hedged
-            } else {
-                Dispatch::Sequential
-            })
-            .dedup(settings.proxy.dedup.enabled)
-            .build()?;
-
+        let chain_count = chains.all().len();
         let cors = http::cors::layer(&settings.cors)?;
-        let router = http::build_router(Arc::new(pipeline), Arc::new(registry), cors);
+        let router = http::build_router(Arc::new(chains), Arc::new(registry), cors);
 
         let addr = format!("{}:{}", settings.host, settings.port);
         let listener = TcpListener::bind(&addr)
@@ -70,7 +63,7 @@ impl Application {
             .context("failed to read the bound address")?
             .port();
 
-        tracing::info!(event = "startup_ready", upstreams = upstream_count, port);
+        tracing::info!(event = "startup_ready", chains = chain_count, port);
 
         Ok(Application {
             listener,
@@ -104,6 +97,7 @@ impl Application {
 /// and ignores them. `rpc_timeout` is what `LeastLatency` charges a retryable
 /// failure.
 pub fn build_decider(
+    chain: &str,
     kind: DeciderKind,
     upstreams: Vec<Upstream>,
     observer: Arc<MetricsObserver>,
@@ -132,45 +126,78 @@ pub fn build_decider(
             .context("failed to build the decider")?,
     };
 
-    tracing::info!(event = "decider_selected", decider = kind.as_str());
+    tracing::info!(event = "decider_selected", chain, decider = kind.as_str());
 
     Ok(decider)
 }
 
-/// Wires the whole application out of settings: upstreams, the observer they
-/// report to, the configured decider and its tasks, then the server itself.
+pub fn build_pipeline(
+    proxy: &ProxySettings,
+    decider: Arc<dyn Decider>,
+    observer: Arc<MetricsObserver>,
+) -> Result<Pipeline> {
+    let dispatch = if proxy.hedge.enabled {
+        Dispatch::Hedged
+    } else {
+        Dispatch::Sequential
+    };
+
+    Ok(Pipeline::builder()
+        .decider(decider)
+        .observer(observer)
+        .max_attempt(proxy.max_attempt)
+        .retry_after(Duration::from_secs(proxy.retry_after_in_secs))
+        .dispatch(dispatch)
+        .dedup(proxy.dedup.enabled)
+        .build()?)
+}
+
 pub async fn build(settings: Settings, shutdown: &CancellationToken) -> Result<Application> {
     let mut tasks = JoinSet::new();
     let Settings {
-        mut application,
+        application,
         chains,
     } = settings;
-    let chain = chains
-        .into_iter()
-        .next()
-        .context("settings hold no chain")?;
 
     let http = build_http_client(&application.proxy).context("failed to build the HTTP client")?;
-    let upstreams =
-        build_all(chain.upstreams, http, &chain.proxy).context("failed to build the upstreams")?;
+    let chains = chains
+        .into_iter()
+        .map(|chain| build_chain(chain, &http, &mut tasks, shutdown))
+        .collect::<Result<_>>()?;
+
+    Application::builder()
+        .settings(application)
+        .chains(Chains::new(chains))
+        .tasks(tasks)
+        .build()
+        .await
+}
+
+fn build_chain(
+    chain: ChainSettings,
+    http: &Client,
+    tasks: &mut JoinSet<()>,
+    shutdown: &CancellationToken,
+) -> Result<Chain> {
+    let upstreams = build_all(chain.upstreams, http.clone(), &chain.proxy)
+        .with_context(|| format!("failed to build the upstreams of chain {}", chain.name))?;
     let observer = Arc::new(MetricsObserver::new(
         upstreams.iter().map(|upstream| upstream.id().clone()),
     ));
     let decider = build_decider(
+        &chain.name,
         chain.decider,
         upstreams,
         observer.clone(),
-        &mut tasks,
+        tasks,
         shutdown.clone(),
         Duration::from_secs(chain.proxy.rpc_timeout_in_secs),
     )?;
-    application.proxy = chain.proxy;
 
-    Application::builder()
-        .settings(application)
-        .observer(observer)
-        .decider(decider)
-        .tasks(tasks)
-        .build()
-        .await
+    Ok(Chain {
+        pipeline: build_pipeline(&chain.proxy, decider, observer.clone())?,
+        name: chain.name.into(),
+        chain_id: chain.chain_id,
+        observer,
+    })
 }

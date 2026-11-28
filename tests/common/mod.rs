@@ -6,7 +6,7 @@ pub mod mock_rpc_server;
 use std::{sync::Arc, time::Duration};
 
 use rpc_plus_plus::{
-    app::Application,
+    app::{self, Application, build_pipeline},
     config::{
         ApplicationSettings, ChainSettings, CorsSettings, DeciderKind, DedupSettings,
         HedgeSettings, ProxySettings, Settings, UpstreamSettings,
@@ -15,6 +15,7 @@ use rpc_plus_plus::{
         Decider, least_latency::LeastLatency, prefer_least_errors::PreferLeastErrors,
         round_robin::RoundRobin,
     },
+    http::chains::{Chain, Chains},
     observer::MetricsObserver,
     upstream::{Upstream, UpstreamId, build_all, build_http_client},
 };
@@ -176,17 +177,33 @@ async fn build_app(
     observer: Arc<MetricsObserver>,
     decider: Arc<dyn Decider>,
 ) -> TestApp {
+    let chain = Chain {
+        name: TEST_CHAIN.into(),
+        chain_id: TEST_CHAIN_ID,
+        pipeline: build_pipeline(&application.proxy, decider, observer.clone())
+            .expect("pipeline build failed"),
+        observer,
+    };
     let app = Application::builder()
         .settings(application)
-        .observer(observer)
-        .decider(decider)
+        .chains(Chains::new(vec![chain]))
         .tasks(JoinSet::new())
         .build()
         .await
         .expect("app build failed");
-    let addr = format!("http://127.0.0.1:{}", app.port());
+    serve(app, CancellationToken::new())
+}
 
+pub async fn spawn_settings(settings: Settings) -> TestApp {
     let shutdown = CancellationToken::new();
+    let app = app::build(settings, &shutdown)
+        .await
+        .expect("app build failed");
+    serve(app, shutdown)
+}
+
+fn serve(app: Application, shutdown: CancellationToken) -> TestApp {
+    let addr = format!("http://127.0.0.1:{}", app.port());
     let server = tokio::spawn(app.run_until_stopped(shutdown.clone()));
 
     TestApp {

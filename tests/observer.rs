@@ -50,7 +50,7 @@ fn failovers(observer: &MetricsObserver) -> Vec<(&str, u64)> {
 
 async fn post(addr: &str) -> reqwest::Response {
     reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}))
         .send()
         .await
@@ -240,7 +240,7 @@ async fn every_follower_of_a_flight_is_counted_coalesced() {
     let client = reqwest::Client::new();
     join_all((0..5).map(|id| {
         client
-            .post(format!("{addr}/rpc"))
+            .post(format!("{addr}/rpc/test"))
             .json(&json!({"jsonrpc":"2.0","id":id,"method":"eth_blockNumber","params":[]}))
             .send()
     }))

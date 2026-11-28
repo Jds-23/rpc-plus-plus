@@ -1,6 +1,6 @@
 pub mod attempt;
 mod hedge;
-mod reply;
+pub(crate) mod reply;
 mod singleflight;
 
 use axum::{
@@ -127,9 +127,9 @@ impl Pipeline {
         self.core.decider.ready()
     }
 
-    pub async fn proxy(&self, body: Bytes) -> Response {
+    pub async fn proxy(&self, chain: &str, body: Bytes) -> Response {
         let request_id = RequestId::random();
-        let span = info_span!("proxy", %request_id);
+        let span = info_span!("proxy", %request_id, chain);
         self.proxy_inner(body, request_id).instrument(span).await
     }
 

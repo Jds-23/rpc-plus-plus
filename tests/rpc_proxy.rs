@@ -20,7 +20,7 @@ async fn proxies_reponse_from_upstream() {
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}))
         .send()
         .await
@@ -40,7 +40,7 @@ async fn round_robin_distributes_evenly() {
     let client = reqwest::Client::new();
     for index in 0..4 {
         let res = client
-            .post(format!("{addr}/rpc"))
+            .post(format!("{addr}/rpc/test"))
             .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}))
             .send()
             .await
@@ -69,7 +69,7 @@ async fn works_fine_when_one_uptream_works() {
     let client = reqwest::Client::new();
     for _ in 0..4 {
         let res = client
-            .post(format!("{addr}/rpc"))
+            .post(format!("{addr}/rpc/test"))
             .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}))
             .send()
             .await
@@ -95,7 +95,7 @@ async fn every_upstream_failing_returns_the_last_error() {
     let client = reqwest::Client::new();
     for index in 0..4 {
         let res = client
-            .post(format!("{addr}/rpc"))
+            .post(format!("{addr}/rpc/test"))
             .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}))
             .send()
             .await
@@ -129,7 +129,7 @@ async fn single_upstream_is_tried_once() {
 
     let started_at = Instant::now();
     let res = reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}))
         .send()
         .await
@@ -156,7 +156,7 @@ async fn a_json_rpc_error_moves_to_the_next_upstream() {
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}))
         .send()
         .await
@@ -181,7 +181,7 @@ async fn a_non_retryable_rpc_error_returns_the_upstream_body() {
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_getBalance","params":[]}))
         .send()
         .await
@@ -203,7 +203,7 @@ async fn a_revert_keeps_its_data() {
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_call","params":[]}))
         .send()
         .await
@@ -226,7 +226,7 @@ async fn an_exhausted_rpc_error_chain_returns_the_last_upstream_error() {
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":7,"method":"eth_blockNumber","params":[]}))
         .send()
         .await
@@ -252,7 +252,7 @@ async fn a_slow_write_is_not_hedged() {
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":SEND_RAW,"params":["0x00"]}))
         .send()
         .await
@@ -278,7 +278,7 @@ async fn a_failed_write_is_not_retried_while_hedging() {
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":SEND_RAW,"params":["0x00"]}))
         .send()
         .await
@@ -304,7 +304,7 @@ async fn a_slow_read_is_hedged() {
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}))
         .send()
         .await
@@ -325,7 +325,7 @@ async fn slow_proxy(dedup: bool) -> (String, wiremock::MockServer) {
 
 async fn post(client: &reqwest::Client, addr: &str, request: Value) -> Value {
     let res = client
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .json(&request)
         .send()
         .await
@@ -460,7 +460,7 @@ async fn a_follower_whose_reply_cannot_be_readdressed_runs_alone() {
         let addr = addr.clone();
         async move {
             let res = client
-                .post(format!("{addr}/rpc"))
+                .post(format!("{addr}/rpc/test"))
                 .json(&block_number(json!(id)))
                 .send()
                 .await

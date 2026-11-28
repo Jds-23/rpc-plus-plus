@@ -23,7 +23,7 @@ async fn spawn_with_origins(origins: &[&str], upstream: &str) -> String {
 
 async fn preflight(addr: &str, origin: &str) -> Response {
     reqwest::Client::new()
-        .request(reqwest::Method::OPTIONS, format!("{addr}/rpc"))
+        .request(reqwest::Method::OPTIONS, format!("{addr}/rpc/test"))
         .header("Origin", origin)
         .header("Access-Control-Request-Method", "POST")
         .header("Access-Control-Request-Headers", "content-type")
@@ -67,7 +67,7 @@ async fn a_post_from_an_allowed_origin_carries_allow_origin() {
     let addr = spawn_with_origins(&[ALLOWED], &upstream.uri()).await;
 
     let res = reqwest::Client::new()
-        .post(format!("{addr}/rpc"))
+        .post(format!("{addr}/rpc/test"))
         .header("Origin", ALLOWED)
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}))
         .send()

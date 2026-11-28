@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, value::RawValue};
 use xxhash_rust::xxh3::Xxh3;
 
+pub(crate) const JSONRPC_INVALID_REQUEST: i64 = -32600;
 pub(crate) const JSONRPC_INTERNAL_ERROR: i64 = -32603;
 const LIMIT_EXCEEDED: i64 = -32005;
 const RESOURCE_UNAVAILABLE: i64 = -32002;
