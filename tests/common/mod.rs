@@ -8,8 +8,8 @@ use std::{sync::Arc, time::Duration};
 use rpc_plus_plus::{
     app::Application,
     config::{
-        ApplicationSettings, ChainSettings, CorsSettings, DEFAULT_CHAIN, DeciderKind,
-        DedupSettings, HedgeSettings, ProxySettings, Settings, UpstreamSettings,
+        ApplicationSettings, ChainSettings, CorsSettings, DeciderKind, DedupSettings,
+        HedgeSettings, ProxySettings, Settings, UpstreamSettings,
     },
     decider::{
         Decider, least_latency::LeastLatency, prefer_least_errors::PreferLeastErrors,
@@ -20,6 +20,9 @@ use rpc_plus_plus::{
 };
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
+
+pub const TEST_CHAIN: &str = "test";
+pub const TEST_CHAIN_ID: u64 = 1;
 
 pub fn test_proxy() -> ProxySettings {
     ProxySettings {
@@ -44,8 +47,8 @@ pub fn test_settings(upstreams: Vec<UpstreamSettings>) -> Settings {
             cors: CorsSettings::default(),
         },
         chains: vec![ChainSettings {
-            name: DEFAULT_CHAIN.to_string(),
-            chain_id: None,
+            name: TEST_CHAIN.to_string(),
+            chain_id: TEST_CHAIN_ID,
             upstreams,
             decider: DeciderKind::RoundRobin,
             proxy: test_proxy(),

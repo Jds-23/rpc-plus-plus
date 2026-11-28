@@ -10,8 +10,6 @@ use config::{Config, Source};
 const DEFAULT_CONFIG_FILE: &str = "settings.yaml";
 const CONFIG_PATH_ENV: &str = "RPC_CONFIG_PATH";
 
-pub const DEFAULT_CHAIN: &str = "default";
-
 #[derive(serde::Deserialize, Clone)]
 pub struct HedgeSettings {
     pub enabled: bool,
@@ -52,7 +50,7 @@ pub struct Settings {
 
 pub struct ChainSettings {
     pub name: String,
-    pub chain_id: Option<u64>,
+    pub chain_id: u64,
     pub upstreams: Vec<UpstreamSettings>,
     pub decider: DeciderKind,
     pub proxy: ProxySettings,
@@ -62,7 +60,7 @@ pub struct ChainSettings {
 struct RawSettings {
     application: ApplicationSettings,
     #[serde(default, alias = "rpcs")]
-    upstreams: Option<Vec<UpstreamSettings>>,
+    upstreams: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     chains: Option<BTreeMap<String, RawChain>>,
     #[serde(default, rename = "rpc_timeout_in_secs")]
@@ -165,10 +163,10 @@ pub enum SettingsError {
     UnsetEnvVar(String),
     #[error("upstream {label} still holds an unexpanded ${{...}} placeholder")]
     ResidualPlaceholder { label: String },
-    #[error("set either upstreams or chains")]
-    NoUpstreamsOrChains,
-    #[error("set either upstreams or chains, not both")]
-    UpstreamsAndChains,
+    #[error("top-level upstreams are no longer read; move them under chains.<name>.upstreams")]
+    FlatUpstreams,
+    #[error("chains is required")]
+    MissingChains,
     #[error("chains must not be empty")]
     EmptyChains,
     #[error("chain name {name:?} {reason}")]
@@ -267,13 +265,12 @@ fn expand_env(
 ) -> Result<(), SettingsError> {
     raw.application.host = expand_str(&raw.application.host, get)?;
 
-    let flat = raw.upstreams.iter_mut().flatten();
-    let chained = raw
+    let upstreams = raw
         .chains
         .iter_mut()
         .flat_map(|chains| chains.values_mut())
         .flat_map(|chain| chain.upstreams.iter_mut());
-    for rpc in flat.chain(chained) {
+    for rpc in upstreams {
         rpc.label = expand_str(&rpc.label, get)?;
         rpc.url = expand_str(&rpc.url, get)?;
     }
@@ -324,33 +321,29 @@ fn into_chains(raw: RawSettings) -> Result<Settings, SettingsError> {
         ..
     } = raw;
 
-    let chains = match (upstreams, chains) {
-        (Some(_), Some(_)) => return Err(SettingsError::UpstreamsAndChains),
-        (None, None) => return Err(SettingsError::NoUpstreamsOrChains),
-        (Some(upstreams), None) => vec![ChainSettings {
-            name: DEFAULT_CHAIN.to_string(),
-            chain_id: None,
-            upstreams,
-            decider,
-            proxy: application.proxy.clone(),
-        }],
-        (None, Some(chains)) if chains.is_empty() => return Err(SettingsError::EmptyChains),
-        (None, Some(chains)) => chains
-            .into_iter()
-            .map(|(name, chain)| {
-                let Some(chain_id) = chain.chain_id else {
-                    return Err(SettingsError::MissingChainId(name));
-                };
-                Ok(ChainSettings {
-                    chain_id: Some(chain_id),
-                    upstreams: chain.upstreams,
-                    decider: chain.decider.unwrap_or(decider),
-                    proxy: chain.proxy.over(&application.proxy),
-                    name,
-                })
+    if upstreams.is_some() {
+        return Err(SettingsError::FlatUpstreams);
+    }
+    let chains = chains.ok_or(SettingsError::MissingChains)?;
+    if chains.is_empty() {
+        return Err(SettingsError::EmptyChains);
+    }
+
+    let chains = chains
+        .into_iter()
+        .map(|(name, chain)| {
+            let Some(chain_id) = chain.chain_id else {
+                return Err(SettingsError::MissingChainId(name));
+            };
+            Ok(ChainSettings {
+                chain_id,
+                upstreams: chain.upstreams,
+                decider: chain.decider.unwrap_or(decider),
+                proxy: chain.proxy.over(&application.proxy),
+                name,
             })
-            .collect::<Result<_, _>>()?,
-    };
+        })
+        .collect::<Result<_, _>>()?;
 
     Ok(Settings {
         application,
@@ -367,10 +360,7 @@ fn validate_settings(settings: &Settings) -> Result<(), SettingsError> {
 
     let mut chain_ids: HashMap<u64, &str> = HashMap::new();
     for chain in &settings.chains {
-        let Some(chain_id) = chain.chain_id else {
-            validate_chain(chain)?;
-            continue;
-        };
+        let chain_id = chain.chain_id;
         validate_chain_name(&chain.name).map_err(|reason| SettingsError::InvalidChainName {
             name: chain.name.clone(),
             reason,
@@ -541,9 +531,12 @@ mod tests {
     use config::{File, FileFormat};
 
     const MINIMAL: &str = r#"
-upstreams:
-  - label: one
-    url: http://127.0.0.1:9001
+chains:
+  test:
+    chain_id: 1
+    upstreams:
+      - label: one
+        url: http://127.0.0.1:9001
 application:
   port: 8080
 "#;
@@ -570,7 +563,7 @@ application:
         }
     }
 
-    fn rejection(yaml: &str, env: &[(&str, &str)]) -> SettingsError {
+    fn chain_rejection_in(yaml: &str, env: &[(&str, &str)]) -> SettingsError {
         match parse_with_env(yaml, env) {
             Ok(_) => panic!("the config should be rejected"),
             Err(err) => err
@@ -579,10 +572,17 @@ application:
         }
     }
 
+    fn rejection(yaml: &str, env: &[(&str, &str)]) -> SettingsError {
+        match chain_rejection_in(yaml, env) {
+            SettingsError::InChain { source, .. } => *source,
+            error => error,
+        }
+    }
+
     fn upstreams(entries: &[(&str, &str)]) -> String {
-        let mut yaml = String::from("upstreams:\n");
+        let mut yaml = String::from("chains:\n  test:\n    chain_id: 1\n    upstreams:\n");
         for (label, url) in entries {
-            yaml.push_str(&format!("  - label: {label}\n    url: {url}\n"));
+            yaml.push_str(&format!("      - label: {label}\n        url: {url}\n"));
         }
         yaml.push_str("application:\n  port: 8080\n");
         yaml
@@ -629,7 +629,7 @@ application:
 
     #[test]
     fn an_upstream_can_override_the_hedge_threshold() {
-        let yaml = "upstreams:\n  - label: one\n    url: http://127.0.0.1:9001\n    hedge_after_in_millis: 400\napplication:\n  port: 8080\n";
+        let yaml = "chains:\n  test:\n    chain_id: 1\n    upstreams:\n      - label: one\n        url: http://127.0.0.1:9001\n        hedge_after_in_millis: 400\napplication:\n  port: 8080\n";
         let settings = parse(yaml).expect("the config should load");
 
         assert_eq!(
@@ -648,7 +648,7 @@ application:
 
     #[test]
     fn a_zero_upstream_hedge_threshold_is_rejected_by_label() {
-        let yaml = "upstreams:\n  - label: alchemy\n    url: https://eth-mainnet.g.alchemy.com/v2/key\n    hedge_after_in_millis: 0\napplication:\n  port: 8080\n";
+        let yaml = "chains:\n  test:\n    chain_id: 1\n    upstreams:\n      - label: alchemy\n        url: https://eth-mainnet.g.alchemy.com/v2/key\n        hedge_after_in_millis: 0\napplication:\n  port: 8080\n";
         let error = rejection(yaml, &[]);
 
         assert!(
@@ -677,8 +677,8 @@ application:
     }
 
     #[test]
-    fn the_legacy_upstream_keys_still_load() {
-        let yaml = "application:\n  port: 8080\nrpcs:\n  - label: one\n    rpc_url: http://127.0.0.1:9001\n";
+    fn the_legacy_url_key_still_loads() {
+        let yaml = "chains:\n  test:\n    chain_id: 1\n    upstreams:\n      - label: one\n        rpc_url: http://127.0.0.1:9001\napplication:\n  port: 8080\n";
         let settings = parse(yaml).expect("the config should load");
 
         assert_eq!(settings.chains[0].upstreams[0].label, "one");
@@ -718,26 +718,31 @@ application:
 
     #[test]
     fn a_missing_port_is_an_error() {
-        let yaml = "upstreams:\n  - label: one\n    url: http://127.0.0.1:9001\n";
+        let yaml = "chains:\n  test:\n    chain_id: 1\n    upstreams:\n      - label: one\n        url: http://127.0.0.1:9001\n";
 
         assert!(parse(yaml).is_err(), "application.port has no default");
     }
 
     #[test]
-    fn missing_upstreams_and_chains_are_an_error() {
+    fn missing_chains_are_an_error() {
         let error = rejection("application:\n  port: 8080\n", &[]);
 
-        assert!(
-            matches!(error, SettingsError::NoUpstreamsOrChains),
-            "{error}"
-        );
+        assert!(matches!(error, SettingsError::MissingChains), "{error}");
     }
 
     #[test]
-    fn an_empty_upstream_list_is_an_error() {
-        let error = rejection("application:\n  port: 8080\nupstreams: []\n", &[]);
+    fn the_flat_upstreams_shape_is_rejected() {
+        for key in ["upstreams", "rpcs"] {
+            let yaml = format!(
+                "application:\n  port: 8080\n{key}:\n  - label: one\n    url: http://127.0.0.1:9001\n"
+            );
+            let error = rejection(&yaml, &[]);
 
-        assert!(matches!(error, SettingsError::EmptyUpstreams), "{error}");
+            assert!(
+                matches!(error, SettingsError::FlatUpstreams),
+                "{key}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -1036,17 +1041,7 @@ chains:
     }
 
     fn chain_rejection(body: &str) -> SettingsError {
-        rejection(&chains(body), &[])
-    }
-
-    #[test]
-    fn the_flat_upstreams_load_as_the_default_chain() {
-        let settings = parse(MINIMAL).expect("the minimal config should load");
-
-        assert_eq!(settings.chains.len(), 1);
-        assert_eq!(settings.chains[0].name, DEFAULT_CHAIN);
-        assert_eq!(settings.chains[0].chain_id, None);
-        assert_eq!(settings.chains[0].proxy.max_attempt, 3);
+        chain_rejection_in(&chains(body), &[])
     }
 
     #[test]
@@ -1057,8 +1052,8 @@ chains:
         let ethereum = chain(&settings, "ethereum");
         let unichain = chain(&settings, "unichain-sepolia");
         assert_eq!(settings.chains.len(), 2);
-        assert_eq!(ethereum.chain_id, Some(1));
-        assert_eq!(unichain.chain_id, Some(1301));
+        assert_eq!(ethereum.chain_id, 1);
+        assert_eq!(unichain.chain_id, 1301);
         assert_eq!(ethereum.upstreams[0].url, "https://eth.example/secret");
         assert_eq!(unichain.upstreams[0].label, "unichain");
     }
@@ -1092,16 +1087,11 @@ chains:
     }
 
     #[test]
-    fn upstreams_and_chains_together_are_an_error() {
-        let yaml = format!(
-            "{MINIMAL}chains:\n  ethereum:\n    chain_id: 1\n    upstreams:\n      - label: one\n        url: http://127.0.0.1:9002\n"
-        );
+    fn flat_upstreams_beside_chains_are_rejected() {
+        let yaml = format!("{MINIMAL}upstreams:\n  - label: two\n    url: http://127.0.0.1:9002\n");
         let error = rejection(&yaml, &[]);
 
-        assert!(
-            matches!(error, SettingsError::UpstreamsAndChains),
-            "{error}"
-        );
+        assert!(matches!(error, SettingsError::FlatUpstreams), "{error}");
     }
 
     #[test]
