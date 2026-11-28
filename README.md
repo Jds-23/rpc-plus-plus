@@ -16,7 +16,7 @@ rpc-plus-plus is an Ethereum JSON-RPC proxy written in Rust. Your app sends its 
 
 ```mermaid
 flowchart LR
-	app[Your app] -->|POST /rpc| proxy[rpc-plus-plus]
+	app[Your app] -->|"POST /rpc/{chain}"| proxy[rpc-plus-plus]
 	proxy -->|attempt 1| a[alchemy]
 	proxy -.->|attempt 2, after a 429 or 5xx| b[drpc]
 	proxy -.->|attempt 3| c[your node]
@@ -41,16 +41,18 @@ With rpc-plus-plus in front of your providers, you can do the following:
 - **Send fewer duplicate calls.** With dedup on, concurrent calls that have the same `method` and `params` share one upstream call. Each caller still gets a response with its own `id`.
 - **Debug one call from the logs.** Every log line carries a `request_id`. Follow it to see which upstream the proxy tried, what each one returned, and how long each attempt took. Logs name an upstream by its `label` and never print its URL, so API keys stay out of the logs.
 - **Watch the whole fleet on one dashboard.** `GET /metrics` serves Prometheus metrics, and `docker compose` starts a Grafana dashboard that already shows them.
-- **Serve browser dapps.** CORS settings let pages on the origins that you list call `/rpc`.
+- **Serve many chains from one process.** The proxy serves each chain under `chains:` at `/rpc/{chain}`, where `{chain}` is the chain name or its `chain_id`. Each chain has its own upstreams, decider, hedge state, and dedup state. At startup, the proxy sends `eth_chainId` to every upstream and refuses to start if one returns a different chain ID.
+- **Serve browser dapps.** CORS settings let pages on the origins that you list call `/rpc/{chain}`.
 
 ## How a call moves through rpc-plus-plus
 
 ```
             your app
-               │  POST /rpc
+               │  POST /rpc/{chain}
                ▼
  ┌──────────────────────────────────────────────────────────────┐
- │ http/        CORS check, then hand the body to the Pipeline  │
+ │ http/        CORS check, then pick the chain's Pipeline      │
+ │              unknown chain ────────────────────▶ HTTP 404    │
  ├──────────────────────────────────────────────────────────────┤
  │ proxy/       new request_id                                  │
  │              batch or malformed body ──────────▶ HTTP 400    │
@@ -80,29 +82,32 @@ With rpc-plus-plus in front of your providers, you can do the following:
 Here is one `eth_blockNumber` call during an Alchemy rate limit, as JSON logs with the `timestamp` and `target` fields removed. All four lines carry the same `request_id`.
 
 ```json
-{"level":"INFO","event":"attempt_started","attempt":1,"upstream":"alchemy","hedge":false,"span":{"request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
-{"level":"WARN","event":"attempt_failed","attempt":1,"upstream":"alchemy","duration_ms":41,"http_status":429,"error":"upstream returned error status","span":{"request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
-{"level":"INFO","event":"attempt_started","attempt":2,"upstream":"drpc","hedge":false,"span":{"request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
-{"level":"INFO","event":"attempt_succeeded","attempt":2,"upstream":"drpc","duration_ms":87,"http_status":200,"response_bytes":42,"span":{"request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
+{"level":"INFO","event":"attempt_started","attempt":1,"upstream":"alchemy","hedge":false,"span":{"chain":"ethereum","request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
+{"level":"WARN","event":"attempt_failed","attempt":1,"upstream":"alchemy","duration_ms":41,"http_status":429,"error":"upstream returned error status","span":{"chain":"ethereum","request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
+{"level":"INFO","event":"attempt_started","attempt":2,"upstream":"drpc","hedge":false,"span":{"chain":"ethereum","request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
+{"level":"INFO","event":"attempt_succeeded","attempt":2,"upstream":"drpc","duration_ms":87,"http_status":200,"response_bytes":42,"span":{"chain":"ethereum","request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
 ```
 
-The app got a normal response from `drpc`. The logs show why Alchemy didn't answer and how long each attempt took. `rpc_failovers_total{upstream="alchemy"}` goes up by one.
+The app got a normal response from `drpc`. The logs show why Alchemy didn't answer and how long each attempt took. `rpc_failovers_total{chain="ethereum",upstream="alchemy"}` goes up by one.
 
 ## Try it
 
 In this section, you start the proxy against two public Ethereum endpoints and send it a call. You need a Rust toolchain.
 
-1. Create `settings.yaml` with two upstreams:
+1. Create `settings.yaml` with one chain and two upstreams:
 
     ```yaml
     application:
       port: 8080
-    upstreams:
-      - label: publicnode
-        url: https://ethereum-rpc.publicnode.com
-      - label: drpc
-        url: https://eth.drpc.org
     decider: LEAST_LATENCY
+    chains:
+      ethereum:
+        chain_id: 1
+        upstreams:
+          - label: publicnode
+            url: https://ethereum-rpc.publicnode.com
+          - label: drpc
+            url: https://eth.drpc.org
     ```
 
 2. Start the proxy:
@@ -111,12 +116,12 @@ In this section, you start the proxy against two public Ethereum endpoints and s
     cargo run
     ```
 
-    The last startup line has `event="startup_ready"` and `upstreams=2`. In a terminal, the logs are text. When stdout is not a terminal, the logs are JSON lines.
+    The last startup line has `event="startup_ready"` and `chains=1`. In a terminal, the logs are text. When stdout is not a terminal, the logs are JSON lines.
 
 3. In a second terminal, ask for the latest block number:
 
     ```sh
-    curl -s http://127.0.0.1:8080/rpc \
+    curl -s http://127.0.0.1:8080/rpc/ethereum \
     	-H 'Content-Type: application/json' \
     	-d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
     ```
@@ -127,6 +132,14 @@ In this section, you start the proxy against two public Ethereum endpoints and s
 
 To use your own providers, copy `settings.example.yaml` to `settings.yaml`. Put API keys in environment variables and refer to them as `${ALCHEMY_KEY}` in the URL. `settings.yaml` is gitignored because a URL with a key in it is a secret.
 
+## Upgrade a config with a top-level `upstreams` list
+
+The proxy no longer loads a top-level `upstreams` or `rpcs` list. A config that has one stops startup with the error `top-level upstreams are no longer read; move them under chains.<name>.upstreams`. To upgrade the config and its clients:
+
+1. Move the list under `chains.<name>.upstreams`. For example, use `chains.ethereum.upstreams`.
+2. Add `chain_id` to the chain. For Ethereum mainnet, the value is `1`.
+3. Send calls to `/rpc/{chain}` instead of `/rpc`, for example `/rpc/ethereum`. A call to `/rpc` gets HTTP `404`.
+
 ## Know the limits before you deploy
 
 The proxy has no authentication. If the proxy is reachable from outside your network, anyone can send calls that spend your upstream API keys. `application.host` defaults to `127.0.0.1` for this reason. Change it only when something in front of the proxy controls access.
@@ -135,7 +148,6 @@ The proxy does not do the following yet:
 
 - It does not cache responses. Dedup shares a call only while it is still in flight.
 - It does not accept JSON-RPC batches. A batch gets HTTP `400`.
-- It serves one chain per process.
 
 Each design doc under [docs/design/](docs/design/) lists the known gaps of its release.
 

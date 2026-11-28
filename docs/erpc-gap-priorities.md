@@ -38,7 +38,7 @@ in the README.
 
 | Gap | Why skip |
 |---|---|
-| Multichain, multi-tenant projects | Reshapes routing, config and metrics; spec targets a single Ethereum chain. |
+| Multi-tenant projects | Multichain shipped. One process serves many chains at `/rpc/{name\|chain_id}`. Projects with their own networks, upstreams, auth and budgets would reshape routing and config again. |
 | Consensus / integrity checks | Multiplies upstream cost per request; needs a response comparison model. |
 | Provider auto-config | Spec §5 lists upstream auto-discovery as out of scope. |
 | Admin API, shadow upstreams, static responses | Spec §5 lists an admin control plane as out of scope. |
