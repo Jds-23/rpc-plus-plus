@@ -21,7 +21,7 @@ const DEAD_URL: &str = "http://127.0.0.1:1";
 fn settings(upstreams: Vec<UpstreamSettings>) -> Settings {
     let mut settings = test_settings(upstreams);
     settings.application.proxy.max_attempt = settings.chains[0].upstreams.len() as u64;
-    settings.application.proxy.retry_after_in_secs = 0;
+    settings.application.proxy.retry_after_in_millis = 0;
     settings
 }
 

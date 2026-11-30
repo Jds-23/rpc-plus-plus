@@ -130,7 +130,7 @@ In this section, you start the proxy against two public Ethereum endpoints and s
 
 4. Look at the proxy logs. One `attempt_started` line and one `attempt_succeeded` line share the `request_id` of your call, and they name the upstream that answered.
 
-To use your own providers, copy `settings.example.yaml` to `settings.yaml`. Put API keys in environment variables and refer to them as `${ALCHEMY_KEY}` in the URL. `settings.yaml` is gitignored because a URL with a key in it is a secret.
+To use your own providers, copy `settings.example.yaml` to `settings.yaml`. Put API keys in environment variables, or in a `.env` file in the working directory, and refer to them as `${ALCHEMY_KEY}` in the URL. `settings.yaml` is gitignored because a URL with a key in it is a secret.
 
 ## Upgrade a config with a top-level `upstreams` list
 

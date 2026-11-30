@@ -16,7 +16,7 @@ use crate::{
     upstream::call::{CallError, CallOutcome, CallResult, error_chain},
 };
 
-pub(crate) const DEFAULT_RPC_TIMEOUT_IN_SECS: u64 = 3;
+pub(crate) const DEFAULT_RPC_TIMEOUT_IN_MILLIS: u64 = 3000;
 const DEFAULT_HEDGE_AFTER_IN_MILLIS: u64 = 250;
 const DEFAULT_MAX_RESPONSE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -69,7 +69,7 @@ pub enum BuildError {
     EmptyLabel,
     #[error("url must not be empty")]
     EmptyUrl,
-    #[error("rpc_timeout_in_secs must be at least 1")]
+    #[error("rpc_timeout_in_millis must be at least 1")]
     ZeroTimeout,
     #[error("hedge_after_in_millis must be at least 1")]
     ZeroHedgeAfter,
@@ -94,7 +94,7 @@ impl Upstream {
         #[builder(into)] label: String,
         #[builder(into)] url: String,
         #[builder(into)] http: reqwest::Client,
-        #[builder(default = DEFAULT_RPC_TIMEOUT_IN_SECS)] rpc_timeout_in_secs: u64,
+        #[builder(default = DEFAULT_RPC_TIMEOUT_IN_MILLIS)] rpc_timeout_in_millis: u64,
         #[builder(default = DEFAULT_HEDGE_AFTER_IN_MILLIS)] hedge_after_in_millis: u64,
         #[builder(default = DEFAULT_MAX_RESPONSE_BYTES)] max_response_bytes: u64,
     ) -> Result<Self, BuildError> {
@@ -104,7 +104,7 @@ impl Upstream {
         if url.trim().is_empty() {
             return Err(BuildError::EmptyUrl);
         }
-        if rpc_timeout_in_secs == 0 {
+        if rpc_timeout_in_millis == 0 {
             return Err(BuildError::ZeroTimeout);
         }
         if hedge_after_in_millis == 0 {
@@ -118,7 +118,7 @@ impl Upstream {
             http,
             url,
             id: UpstreamId::new(label),
-            timeout: Duration::from_secs(rpc_timeout_in_secs),
+            timeout: Duration::from_millis(rpc_timeout_in_millis),
             hedge_after: Duration::from_millis(hedge_after_in_millis),
             max_response_bytes,
         })
@@ -218,7 +218,7 @@ where
                 .http(http.clone())
                 .label(item.label.clone())
                 .url(item.url)
-                .rpc_timeout_in_secs(proxy.rpc_timeout_in_secs)
+                .rpc_timeout_in_millis(proxy.rpc_timeout_in_millis)
                 .max_response_bytes(proxy.max_response_bytes)
                 .hedge_after_in_millis(
                     item.hedge_after_in_millis
@@ -237,7 +237,7 @@ pub fn build_http_client(settings: &ProxySettings) -> Result<Client, reqwest::Er
     ClientBuilder::new()
         .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
         .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-        .connect_timeout(Duration::from_secs(settings.rpc_timeout_in_secs))
+        .connect_timeout(Duration::from_millis(settings.rpc_timeout_in_millis))
         .build()
 }
 
@@ -258,8 +258,8 @@ mod tests {
     fn proxy(after_in_millis: u64) -> ProxySettings {
         ProxySettings {
             max_attempt: 3,
-            retry_after_in_secs: 1,
-            rpc_timeout_in_secs: 3,
+            retry_after_in_millis: 1000,
+            rpc_timeout_in_millis: 3000,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             hedge: HedgeSettings {
                 enabled: true,

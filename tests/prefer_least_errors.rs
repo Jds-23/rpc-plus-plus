@@ -18,7 +18,7 @@ async fn the_decider_scores_from_the_observer_the_proxy_writes_to() {
     let sick = mock_rpc_server::failing(StatusCode::INTERNAL_SERVER_ERROR).await;
 
     let mut settings = test_settings(vec![rpc("sick", sick.uri()), rpc("healthy", healthy.uri())]);
-    settings.application.proxy.retry_after_in_secs = 0;
+    settings.application.proxy.retry_after_in_millis = 0;
 
     let observer = observer_for(&settings);
     let shutdown = CancellationToken::new();

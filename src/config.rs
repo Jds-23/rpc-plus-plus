@@ -24,8 +24,8 @@ pub struct DedupSettings {
 #[derive(serde::Deserialize, Clone)]
 pub struct ProxySettings {
     pub max_attempt: u64,
-    pub retry_after_in_secs: u64,
-    pub rpc_timeout_in_secs: u64,
+    pub retry_after_in_millis: u64,
+    pub rpc_timeout_in_millis: u64,
     pub max_response_bytes: u64,
     pub hedge: HedgeSettings,
     pub dedup: DedupSettings,
@@ -63,8 +63,8 @@ struct RawSettings {
     upstreams: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     chains: Option<BTreeMap<String, RawChain>>,
-    #[serde(default, rename = "rpc_timeout_in_secs")]
-    legacy_rpc_timeout_in_secs: Option<u64>,
+    #[serde(default)]
+    rpc_timeout_in_secs: Option<serde::de::IgnoredAny>,
     decider: DeciderKind,
 }
 
@@ -82,9 +82,11 @@ struct RawChain {
 #[derive(serde::Deserialize, Default)]
 struct ProxyOverrides {
     max_attempt: Option<u64>,
-    retry_after_in_secs: Option<u64>,
-    rpc_timeout_in_secs: Option<u64>,
+    retry_after_in_millis: Option<u64>,
+    rpc_timeout_in_millis: Option<u64>,
     max_response_bytes: Option<u64>,
+    retry_after_in_secs: Option<serde::de::IgnoredAny>,
+    rpc_timeout_in_secs: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     hedge: HedgeOverrides,
     #[serde(default)]
@@ -103,15 +105,25 @@ struct DedupOverrides {
 }
 
 impl ProxyOverrides {
+    fn retired_key(&self) -> Option<(&'static str, &'static str)> {
+        if self.retry_after_in_secs.is_some() {
+            return Some(("retry_after_in_secs", "retry_after_in_millis"));
+        }
+        if self.rpc_timeout_in_secs.is_some() {
+            return Some(("rpc_timeout_in_secs", "rpc_timeout_in_millis"));
+        }
+        None
+    }
+
     fn over(self, default: &ProxySettings) -> ProxySettings {
         ProxySettings {
             max_attempt: self.max_attempt.unwrap_or(default.max_attempt),
-            retry_after_in_secs: self
-                .retry_after_in_secs
-                .unwrap_or(default.retry_after_in_secs),
-            rpc_timeout_in_secs: self
-                .rpc_timeout_in_secs
-                .unwrap_or(default.rpc_timeout_in_secs),
+            retry_after_in_millis: self
+                .retry_after_in_millis
+                .unwrap_or(default.retry_after_in_millis),
+            rpc_timeout_in_millis: self
+                .rpc_timeout_in_millis
+                .unwrap_or(default.rpc_timeout_in_millis),
             max_response_bytes: self
                 .max_response_bytes
                 .unwrap_or(default.max_response_bytes),
@@ -165,6 +177,8 @@ pub enum SettingsError {
     ResidualPlaceholder { label: String },
     #[error("top-level upstreams are no longer read; move them under chains.<name>.upstreams")]
     FlatUpstreams,
+    #[error("{key} is no longer read; set {replacement} in milliseconds")]
+    RetiredKey { key: String, replacement: String },
     #[error("chains is required")]
     MissingChains,
     #[error("chains must not be empty")]
@@ -224,11 +238,11 @@ fn settings_from<S>(source: S, get: &dyn Fn(&str) -> Option<String>) -> Result<S
 where
     S: Source + Send + Sync + 'static,
 {
-    let mut raw = Config::builder()
+    let config = Config::builder()
         .set_default("application.host", "127.0.0.1")?
         .set_default("application.proxy.max_attempt", 3)?
-        .set_default("application.proxy.retry_after_in_secs", 1)?
-        .set_default("application.proxy.rpc_timeout_in_secs", 3)?
+        .set_default("application.proxy.retry_after_in_millis", 1000)?
+        .set_default("application.proxy.rpc_timeout_in_millis", 3000)?
         .set_default("application.proxy.max_response_bytes", 10 * 1024 * 1024)?
         .set_default("application.proxy.hedge.enabled", false)?
         .set_default("application.proxy.hedge.after_in_millis", 250)?
@@ -236,11 +250,12 @@ where
         .set_default("application.cors.allowed_origins", Vec::<String>::new())?
         .set_default("decider", "ROUND_ROBIN")?
         .add_source(source)
-        .build()?
+        .build()?;
+    reject_retired_proxy_keys(&config).context("invalid settings")?;
+    let mut raw = config
         .try_deserialize::<RawSettings>()
         .context("invalid settings")?;
 
-    apply_legacy_keys(&mut raw);
     expand_env(&mut raw, get).context("invalid settings")?;
     let settings = into_chains(raw).context("invalid settings")?;
     validate_settings(&settings).context("invalid settings")?;
@@ -248,14 +263,14 @@ where
     Ok(settings)
 }
 
-fn apply_legacy_keys(raw: &mut RawSettings) {
-    if let Some(rpc_timeout_in_secs) = raw.legacy_rpc_timeout_in_secs {
-        tracing::warn!(
-            event = "config_key_deprecated",
-            key = "rpc_timeout_in_secs",
-            replacement = "application.proxy.rpc_timeout_in_secs",
-        );
-        raw.application.proxy.rpc_timeout_in_secs = rpc_timeout_in_secs;
+fn reject_retired_proxy_keys(config: &Config) -> Result<(), SettingsError> {
+    let proxy: ProxyOverrides = config.get("application.proxy").unwrap_or_default();
+    match proxy.retired_key() {
+        Some((key, replacement)) => Err(SettingsError::RetiredKey {
+            key: format!("application.proxy.{key}"),
+            replacement: format!("application.proxy.{replacement}"),
+        }),
+        None => Ok(()),
     }
 }
 
@@ -317,12 +332,18 @@ fn into_chains(raw: RawSettings) -> Result<Settings, SettingsError> {
         application,
         upstreams,
         chains,
+        rpc_timeout_in_secs,
         decider,
-        ..
     } = raw;
 
     if upstreams.is_some() {
         return Err(SettingsError::FlatUpstreams);
+    }
+    if rpc_timeout_in_secs.is_some() {
+        return Err(SettingsError::RetiredKey {
+            key: "rpc_timeout_in_secs".to_string(),
+            replacement: "application.proxy.rpc_timeout_in_millis".to_string(),
+        });
     }
     let chains = chains.ok_or(SettingsError::MissingChains)?;
     if chains.is_empty() {
@@ -335,6 +356,12 @@ fn into_chains(raw: RawSettings) -> Result<Settings, SettingsError> {
             let Some(chain_id) = chain.chain_id else {
                 return Err(SettingsError::MissingChainId(name));
             };
+            if let Some((key, replacement)) = chain.proxy.retired_key() {
+                return Err(SettingsError::RetiredKey {
+                    key: format!("chains.{name}.proxy.{key}"),
+                    replacement: format!("chains.{name}.proxy.{replacement}"),
+                });
+            }
             Ok(ChainSettings {
                 chain_id,
                 upstreams: chain.upstreams,
@@ -406,7 +433,7 @@ fn validate_chain(chain: &ChainSettings) -> Result<(), SettingsError> {
     if proxy.hedge.after_in_millis == 0 {
         return Err(SettingsError::ZeroHedgeAfter);
     }
-    let rpc_timeout_in_millis = proxy.rpc_timeout_in_secs.saturating_mul(1000);
+    let rpc_timeout_in_millis = proxy.rpc_timeout_in_millis;
 
     let mut labels: HashSet<&str> = HashSet::new();
     let mut urls: HashMap<&str, &str> = HashMap::new();
@@ -594,12 +621,12 @@ application:
 
         assert_eq!(settings.application.host, "127.0.0.1");
         assert_eq!(settings.application.proxy.max_attempt, 3);
-        assert_eq!(settings.application.proxy.rpc_timeout_in_secs, 3);
+        assert_eq!(settings.application.proxy.rpc_timeout_in_millis, 3000);
         assert_eq!(
             settings.application.proxy.max_response_bytes,
             10 * 1024 * 1024
         );
-        assert_eq!(settings.application.proxy.retry_after_in_secs, 1);
+        assert_eq!(settings.application.proxy.retry_after_in_millis, 1000);
         assert_eq!(settings.chains[0].decider, DeciderKind::RoundRobin);
         assert!(!settings.application.proxy.hedge.enabled);
         assert_eq!(settings.application.proxy.hedge.after_in_millis, 250);
@@ -659,21 +686,74 @@ application:
     }
 
     #[test]
-    fn the_timeout_is_read_from_the_proxy_block() {
-        let yaml = format!("{MINIMAL}  proxy:\n    rpc_timeout_in_secs: 9\n");
+    fn the_timeout_and_retry_are_read_in_millis_from_the_proxy_block() {
+        let yaml = format!(
+            "{MINIMAL}  proxy:\n    rpc_timeout_in_millis: 900\n    retry_after_in_millis: 50\n"
+        );
         let settings = parse(&yaml).expect("the config should load");
 
-        assert_eq!(settings.application.proxy.rpc_timeout_in_secs, 9);
-        assert_eq!(settings.chains[0].proxy.rpc_timeout_in_secs, 9);
+        assert_eq!(settings.application.proxy.rpc_timeout_in_millis, 900);
+        assert_eq!(settings.chains[0].proxy.rpc_timeout_in_millis, 900);
+        assert_eq!(settings.chains[0].proxy.retry_after_in_millis, 50);
     }
 
     #[test]
-    fn the_legacy_top_level_timeout_still_wins() {
-        let yaml = format!("{MINIMAL}rpc_timeout_in_secs: 9\n");
-        let settings = parse(&yaml).expect("the config should load");
+    fn a_chain_overrides_the_timeout_and_retry_in_millis() {
+        let yaml = "chains:\n  test:\n    chain_id: 1\n    proxy:\n      rpc_timeout_in_millis: 400\n      retry_after_in_millis: 0\n    upstreams:\n      - label: one\n        url: http://127.0.0.1:9001\napplication:\n  port: 8080\n";
+        let settings = parse(yaml).expect("the config should load");
 
-        assert_eq!(settings.application.proxy.rpc_timeout_in_secs, 9);
-        assert_eq!(settings.chains[0].proxy.rpc_timeout_in_secs, 9);
+        assert_eq!(settings.application.proxy.rpc_timeout_in_millis, 3000);
+        assert_eq!(settings.chains[0].proxy.rpc_timeout_in_millis, 400);
+        assert_eq!(settings.chains[0].proxy.retry_after_in_millis, 0);
+    }
+
+    #[test]
+    fn the_secs_keys_are_rejected_with_their_millis_replacement() {
+        let chain_proxy = |key: &str| {
+            format!(
+                "chains:\n  test:\n    chain_id: 1\n    proxy:\n      {key}: 1\n    upstreams:\n      - label: one\n        url: http://127.0.0.1:9001\napplication:\n  port: 8080\n"
+            )
+        };
+        let cases = [
+            (
+                format!("{MINIMAL}  proxy:\n    retry_after_in_secs: 1\n"),
+                "application.proxy.retry_after_in_secs",
+                "application.proxy.retry_after_in_millis",
+            ),
+            (
+                format!("{MINIMAL}  proxy:\n    rpc_timeout_in_secs: 1\n"),
+                "application.proxy.rpc_timeout_in_secs",
+                "application.proxy.rpc_timeout_in_millis",
+            ),
+            (
+                format!("{MINIMAL}rpc_timeout_in_secs: 9\n"),
+                "rpc_timeout_in_secs",
+                "application.proxy.rpc_timeout_in_millis",
+            ),
+            (
+                chain_proxy("retry_after_in_secs"),
+                "chains.test.proxy.retry_after_in_secs",
+                "chains.test.proxy.retry_after_in_millis",
+            ),
+            (
+                chain_proxy("rpc_timeout_in_secs"),
+                "chains.test.proxy.rpc_timeout_in_secs",
+                "chains.test.proxy.rpc_timeout_in_millis",
+            ),
+        ];
+
+        for (yaml, expected_key, expected_replacement) in cases {
+            let error = rejection(&yaml, &[]);
+
+            assert!(
+                matches!(
+                    &error,
+                    SettingsError::RetiredKey { key, replacement }
+                        if key == expected_key && replacement == expected_replacement
+                ),
+                "{expected_key}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -1082,7 +1162,7 @@ chains:
         assert!(unichain.proxy.hedge.enabled);
         assert_eq!(unichain.proxy.hedge.after_in_millis, 300);
         assert!(unichain.proxy.dedup.enabled);
-        assert_eq!(unichain.proxy.rpc_timeout_in_secs, 3);
+        assert_eq!(unichain.proxy.rpc_timeout_in_millis, 3000);
         assert_eq!(settings.application.proxy.max_attempt, 4);
     }
 

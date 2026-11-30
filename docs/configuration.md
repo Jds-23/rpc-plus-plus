@@ -12,8 +12,8 @@ application:
   host: 127.0.0.1
   proxy:                      # default for every chain
     max_attempt: 3
-    retry_after_in_secs: 1
-    rpc_timeout_in_secs: 3
+    retry_after_in_millis: 1000
+    rpc_timeout_in_millis: 3000
     max_response_bytes: 10485760
     hedge:
       enabled: false
@@ -54,13 +54,13 @@ chains:                       # required, at least one
 
 ## `application.proxy`
 
-`application.proxy` is the default for every chain. `chains.<name>.proxy` overrides it field by field. The HTTP client that all chains share takes its connect timeout from `application.proxy.rpc_timeout_in_secs`.
+`application.proxy` is the default for every chain. `chains.<name>.proxy` overrides it field by field. The HTTP client that all chains share takes its connect timeout from `application.proxy.rpc_timeout_in_millis`.
 
 `max_attempt` is the largest number of upstream calls that one request can make.
 
-`retry_after_in_secs` is the wait before a retry.
+`retry_after_in_millis` is the wait before a retry, in milliseconds. `0` retries at once.
 
-`rpc_timeout_in_secs` is how long the proxy waits for one upstream call. The `LEAST_LATENCY` decider also scores a failed call as this long.
+`rpc_timeout_in_millis` is how long the proxy waits for one upstream call, in milliseconds. The value must be at least 1. The `LEAST_LATENCY` decider also scores a failed call as this long.
 
 `max_response_bytes` is the largest upstream response the proxy reads. The default is 10 MiB. A larger response fails the call as `read_failed`, and the proxy tries the next upstream. The value must be at least 1.
 
@@ -102,7 +102,7 @@ A chain name can contain only ASCII letters, digits, `-`, `_`, and `.`. The prox
 
 `decider` is optional. It replaces the top-level `decider` for this chain.
 
-`proxy` is optional. Each field that it sets replaces the same field of `application.proxy`, and each field that it leaves out keeps the `application.proxy` value. The fields are `max_attempt`, `retry_after_in_secs`, `rpc_timeout_in_secs`, `max_response_bytes`, `hedge.enabled`, `hedge.after_in_millis`, and `dedup.enabled`. For example, a chain that sets only `hedge.enabled: true` keeps the default `hedge.after_in_millis`.
+`proxy` is optional. Each field that it sets replaces the same field of `application.proxy`, and each field that it leaves out keeps the `application.proxy` value. The fields are `max_attempt`, `retry_after_in_millis`, `rpc_timeout_in_millis`, `max_response_bytes`, `hedge.enabled`, `hedge.after_in_millis`, and `dedup.enabled`. For example, a chain that sets only `hedge.enabled: true` keeps the default `hedge.after_in_millis`.
 
 The proxy rejects these `chains` settings at startup:
 
@@ -136,6 +136,8 @@ At startup, the proxy sends `eth_chainId` to every upstream of every chain, conc
 
 The proxy expands `${VAR}` from the environment at startup, so keys stay out of the file. An unset or empty variable stops startup with a `startup_failed` line that names the variable and not the URL. A bare `$VAR` is literal text. The braces are required.
 
+At startup, the proxy also reads a `.env` file from the working directory, if there is one. A variable that is already set in the environment keeps its value. `.env` is gitignored.
+
 ## `decider`
 
 `decider` picks the order in which the proxy tries the upstreams. It is the default for every chain, and `chains.<name>.decider` replaces it. An unknown value stops startup. At startup, the proxy logs one `decider_selected` line for each chain, with `chain` and `decider`.
@@ -144,13 +146,12 @@ The proxy expands `${VAR}` from the environment at startup, so keys stay out of 
 |---|---|
 | `ROUND_ROBIN` | Each upstream in turn. |
 | `PREFER_LEAST_ERRORS` | Lowest error rate first, over a rolling window. The ranking rebuilds every 15 seconds and logs a `ranking_rebuilt` line. Design: [v0.2.1-DECIDER.md](design/v0.2.1-DECIDER.md). |
-| `LEAST_LATENCY` | Lowest mean response time first, over a rolling window. A failed call counts as `rpc_timeout_in_secs`. The ranking rebuilds every 15 seconds. One request in 20 goes to a lower-ranked upstream first, so the proxy keeps a current time for every upstream. Design: [v0.5-LATENCY.md](design/v0.5-LATENCY.md). |
+| `LEAST_LATENCY` | Lowest mean response time first, over a rolling window. A failed call counts as `rpc_timeout_in_millis`. The ranking rebuilds every 15 seconds. One request in 20 goes to a lower-ranked upstream first, so the proxy keeps a current time for every upstream. Design: [v0.5-LATENCY.md](design/v0.5-LATENCY.md). |
 
 ## Old key names
 
 A top-level `upstreams` list, or its older alias `rpcs`, stops startup with `top-level upstreams are no longer read; move them under chains.<name>.upstreams`. The list now goes under `chains.<name>.upstreams`, next to the chain's `chain_id`. Clients call `/rpc/{chain}`. The bare `/rpc` route no longer exists. The steps are in [Upgrade a config with a top-level `upstreams` list](../README.md#upgrade-a-config-with-a-top-level-upstreams-list).
 
-These keys from before v0.2.1 still load:
+`rpc_url:` from before v0.2.1 still loads as an alias for `url:`.
 
-- `rpc_url:` is an alias for `url:`.
-- A top-level `rpc_timeout_in_secs` overrides `application.proxy.rpc_timeout_in_secs` and logs one `config_key_deprecated` warning at startup.
+`retry_after_in_secs` and `rpc_timeout_in_secs` are no longer read, in `application.proxy`, in `chains.<name>.proxy`, or at the top level. Each one stops startup with a message that names the `_in_millis` key to set instead. Multiply the old value by 1000.

@@ -10,8 +10,8 @@ application:
   host: 0.0.0.0
   proxy:
     max_attempt: 3
-    retry_after_in_secs: 1
-    rpc_timeout_in_secs: 3
+    retry_after_in_millis: 1000
+    rpc_timeout_in_millis: 3000
     # Off by default. When on, a second upstream is raced once the first has not
     # answered within after_in_millis.
     # hedge:

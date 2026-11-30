@@ -28,8 +28,8 @@ pub const TEST_CHAIN_ID: u64 = 1;
 pub fn test_proxy() -> ProxySettings {
     ProxySettings {
         max_attempt: 3,
-        retry_after_in_secs: 1,
-        rpc_timeout_in_secs: 1,
+        retry_after_in_millis: 1000,
+        rpc_timeout_in_millis: 1000,
         max_response_bytes: 10 * 1024 * 1024,
         hedge: HedgeSettings {
             enabled: false,
@@ -59,7 +59,7 @@ pub fn test_settings(upstreams: Vec<UpstreamSettings>) -> Settings {
 
 pub fn test_chain(name: &str, chain_id: u64, upstreams: Vec<UpstreamSettings>) -> ChainSettings {
     let mut proxy = test_proxy();
-    proxy.retry_after_in_secs = 0;
+    proxy.retry_after_in_millis = 0;
     ChainSettings {
         name: name.to_string(),
         chain_id,
@@ -141,8 +141,8 @@ pub fn least_latency(
         .observer(observer)
         .tasks(tasks)
         .shutdown(shutdown)
-        .penalty(Duration::from_secs(
-            settings.application.proxy.rpc_timeout_in_secs,
+        .penalty(Duration::from_millis(
+            settings.application.proxy.rpc_timeout_in_millis,
         ))
         .refresh(refresh)
         .window(window)

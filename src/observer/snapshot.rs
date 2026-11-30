@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use crate::upstream::DEFAULT_RPC_TIMEOUT_IN_SECS;
+use crate::upstream::DEFAULT_RPC_TIMEOUT_IN_MILLIS;
 
 const MICROS_PER_SEC: u64 = 1_000_000;
 
@@ -16,7 +16,7 @@ pub const BUCKET_BOUNDS_MICROS: [u64; 10] = [
     250_000,
     500_000,
     MICROS_PER_SEC,
-    DEFAULT_RPC_TIMEOUT_IN_SECS * MICROS_PER_SEC,
+    DEFAULT_RPC_TIMEOUT_IN_MILLIS * 1_000,
     5 * MICROS_PER_SEC,
 ];
 
