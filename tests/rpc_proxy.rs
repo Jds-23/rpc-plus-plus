@@ -63,7 +63,7 @@ async fn works_fine_when_one_uptream_works() {
     let a = mock_rpc_server::ok("0xa").await;
     let b = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
     let mut settings = test_settings(vec![rpc("one", a.uri()), rpc("two", b.uri())]);
-    settings.application.proxy.retry_after_in_secs = 0;
+    settings.application.proxy.retry_after_in_millis = 0;
     let addr = spawn_app(settings).await;
 
     let client = reqwest::Client::new();
@@ -89,7 +89,7 @@ async fn every_upstream_failing_returns_the_last_error() {
     let b = mock_rpc_server::failing(StatusCode::BAD_GATEWAY).await;
     let mut settings = test_settings(vec![rpc("one", a.uri()), rpc("two", b.uri())]);
     settings.application.proxy.max_attempt = 2;
-    settings.application.proxy.retry_after_in_secs = 0;
+    settings.application.proxy.retry_after_in_millis = 0;
     let addr = spawn_app(settings).await;
 
     let client = reqwest::Client::new();
@@ -124,7 +124,7 @@ async fn single_upstream_is_tried_once() {
     let a = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
     let mut settings = test_settings(vec![rpc("one", a.uri())]);
     settings.application.proxy.max_attempt = 3;
-    settings.application.proxy.retry_after_in_secs = 3;
+    settings.application.proxy.retry_after_in_millis = 3000;
     let addr = spawn_app(settings).await;
 
     let started_at = Instant::now();
@@ -152,7 +152,7 @@ async fn a_json_rpc_error_moves_to_the_next_upstream() {
     let limited = mock_rpc_server::rpc_erroring(-32005, "limit exceeded").await;
     let live = mock_rpc_server::ok("0xb").await;
     let mut settings = test_settings(vec![rpc("one", limited.uri()), rpc("two", live.uri())]);
-    settings.application.proxy.retry_after_in_secs = 0;
+    settings.application.proxy.retry_after_in_millis = 0;
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
@@ -177,7 +177,7 @@ async fn a_non_retryable_rpc_error_returns_the_upstream_body() {
     let invalid = mock_rpc_server::raw(INVALID).await;
     let live = mock_rpc_server::ok("0xb").await;
     let mut settings = test_settings(vec![rpc("one", invalid.uri()), rpc("two", live.uri())]);
-    settings.application.proxy.retry_after_in_secs = 0;
+    settings.application.proxy.retry_after_in_millis = 0;
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
@@ -199,7 +199,7 @@ async fn a_revert_keeps_its_data() {
     let reverting = mock_rpc_server::raw(REVERTED).await;
     let live = mock_rpc_server::ok("0xb").await;
     let mut settings = test_settings(vec![rpc("one", reverting.uri()), rpc("two", live.uri())]);
-    settings.application.proxy.retry_after_in_secs = 0;
+    settings.application.proxy.retry_after_in_millis = 0;
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
@@ -222,7 +222,7 @@ async fn an_exhausted_rpc_error_chain_returns_the_last_upstream_error() {
     let b = mock_rpc_server::rpc_erroring(-32005, "b limit exceeded").await;
     let mut settings = test_settings(vec![rpc("one", a.uri()), rpc("two", b.uri())]);
     settings.application.proxy.max_attempt = 2;
-    settings.application.proxy.retry_after_in_secs = 0;
+    settings.application.proxy.retry_after_in_millis = 0;
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()
@@ -274,7 +274,7 @@ async fn a_failed_write_is_not_retried_while_hedging() {
     let live = mock_rpc_server::ok("0xb").await;
     let mut settings = test_settings(vec![rpc("one", down.uri()), rpc("two", live.uri())]);
     settings.application.proxy.hedge.enabled = true;
-    settings.application.proxy.retry_after_in_secs = 0;
+    settings.application.proxy.retry_after_in_millis = 0;
     let addr = spawn_app(settings).await;
 
     let res = reqwest::Client::new()

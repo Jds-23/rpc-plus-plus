@@ -148,7 +148,7 @@ pub fn build_pipeline(
         .decider(decider)
         .observer(observer)
         .max_attempt(proxy.max_attempt)
-        .retry_after(Duration::from_secs(proxy.retry_after_in_secs))
+        .retry_after(Duration::from_millis(proxy.retry_after_in_millis))
         .dispatch(dispatch)
         .dedup(proxy.dedup.enabled)
         .build()?)
@@ -210,7 +210,7 @@ fn build_chain(
         observer.clone(),
         tasks,
         shutdown.clone(),
-        Duration::from_secs(chain.proxy.rpc_timeout_in_secs),
+        Duration::from_millis(chain.proxy.rpc_timeout_in_millis),
     )?;
 
     Ok(Chain {

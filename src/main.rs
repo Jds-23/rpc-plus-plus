@@ -3,6 +3,7 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() {
+    dotenvy::dotenv().ok();
     telemetry::init();
     let shutdown = CancellationToken::new();
 
