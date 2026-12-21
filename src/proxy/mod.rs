@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tracing::{Instrument, Span, error, info, info_span, instrument::Instrumented, warn};
+use tracing::{Instrument, Span, debug, error, info, info_span, instrument::Instrumented, warn};
 use uuid::Uuid;
 
 use crate::{
@@ -135,7 +135,7 @@ impl Pipeline {
 
     async fn proxy_inner(&self, body: Bytes, request_id: RequestId) -> Response {
         let received_at = Instant::now();
-        info!(event = "request_received", body_bytes = body.len());
+        debug!(event = "request_received", body_bytes = body.len());
         match shape(&body) {
             Shape::Batch => {
                 warn!(event = "batch_rejected", body_bytes = body.len());

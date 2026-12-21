@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use tracing::info;
+use tracing::debug;
 
 use crate::{
     observer::snapshot::HedgeSnapshot,
@@ -99,7 +99,7 @@ where
                 }
             },
             _ = tokio::time::sleep(hedge_after), if more => {
-                info!(
+                debug!(
                     event = "hedge_started",
                     attempt = next + 1,
                     upstream = %ranking[next].id(),
