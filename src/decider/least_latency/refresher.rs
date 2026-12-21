@@ -388,6 +388,26 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_hedge_legs_do_not_hide_failures() {
+        let (mut refresher, decider, observer) = harness(&["fast", "broken", "slow"]);
+        let failure = CallError::ErrorStatus {
+            http_status: StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        record_ok(&observer, "fast", 400, ms(110));
+        record_abandoned(&observer, "broken", 300, ms(20));
+        record_err(&observer, "broken", 20, ms(150), &failure);
+        record_ok(&observer, "slow", 40, ms(400));
+
+        refresher.refresh();
+
+        assert_eq!(
+            order(&decider),
+            ["fast", "slow", "broken"],
+            "every call broken answered was a 500, and its cancelled hedge legs hid that"
+        );
+    }
+
+    #[test]
     fn abandoned_attempts_count_toward_the_sample_minimum() {
         let (mut refresher, decider, observer) = harness(&["head", "rival"]);
         record_ok(&observer, "head", 40, ms(100));

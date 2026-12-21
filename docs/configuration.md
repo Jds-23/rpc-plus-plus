@@ -146,7 +146,7 @@ At startup, the proxy also reads a `.env` file from the working directory, if th
 |---|---|
 | `ROUND_ROBIN` | Each upstream in turn. |
 | `PREFER_LEAST_ERRORS` | Lowest error rate first, over a rolling window. The ranking rebuilds every 15 seconds and logs a `ranking_rebuilt` line. Design: [v0.2.1-DECIDER.md](design/v0.2.1-DECIDER.md). |
-| `LEAST_LATENCY` | Lowest mean response time first, over a rolling window. A failed call counts as `rpc_timeout_in_millis`. The ranking rebuilds every 15 seconds. One request in 20 goes to a lower-ranked upstream first, so the proxy keeps a current time for every upstream. Design: [v0.5-LATENCY.md](design/v0.5-LATENCY.md). |
+| `LEAST_LATENCY` | Lowest mean response time first, over a rolling window. A failed call counts as `rpc_timeout_in_millis`. A hedge call that the proxy cancels counts at the time it ran, and it does not lower the share of failed calls. The ranking rebuilds every 15 seconds. One request in 20 goes to a lower-ranked upstream first, so the proxy keeps a current time for every upstream. Design: [v0.5-LATENCY.md](design/v0.5-LATENCY.md). |
 
 ## Old key names
 
