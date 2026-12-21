@@ -140,6 +140,39 @@ The proxy no longer loads a top-level `upstreams` or `rpcs` list. A config that 
 2. Add `chain_id` to the chain. For Ethereum mainnet, the value is `1`.
 3. Send calls to `/rpc/{chain}` instead of `/rpc`, for example `/rpc/ethereum`. A call to `/rpc` gets HTTP `404`.
 
+## Numbers
+
+These numbers come from one run on 2026-12-21 at commit `6e8c015`. The release build, the load generator [`oha`](https://github.com/hatoo/oha) 1.15.0, and a fake JSON-RPC upstream all ran on one Apple M3 Pro laptop with 11 cores and 18 GB of memory, on macOS 15.6.1. They talked over plain HTTP on `127.0.0.1`. A Linux host with HTTPS upstreams gives different absolute numbers. Issue [#94](https://github.com/Jds-23/rpc-plus-plus/issues/94) tracks the problems that the load tests found.
+
+| Measure | Result |
+|---|---|
+| Tests | 236 tests pass in 0.9 s. The full suite passed 20 runs in a row. |
+| Line coverage of production code | 93.95%. Test modules are left out. |
+| `unsafe`, `unwrap()`, and `panic!` in production code | None. There are four `expect` calls. |
+| Latency that the proxy adds, one request at a time | 55 µs at p50. A call takes 43 µs direct and 98 µs through the proxy. |
+| Throughput, 32 concurrent requests | 68k req/s at `RUST_LOG=warn`. 31k req/s at the default `info`. |
+| Throughput, 256 concurrent requests | 30k req/s, and 4.1% of requests fail. See [#94](https://github.com/Jds-23/rpc-plus-plus/issues/94). |
+| Log volume at `info` | About 1.1 KB for each request. |
+| Memory, as RSS | 9 MB idle, 16 MB at 32 concurrent requests, and 35 MB at 256. |
+| Shutdown after `SIGTERM` | 4 to 9 ms. |
+| Failover, with a primary that returns HTTP 500 on every 3rd call | No failed requests out of 85,053, with `retry_after_in_millis: 20`. 1.17 upstream calls for each request. |
+| Dedup on, 32 concurrent identical reads | 0.031 upstream calls for each request, against 1.0 with dedup off. p50 stays at 53 ms. |
+
+The next table runs each decider against eRPC's fake fleet from [`test/config.yaml`](https://github.com/erpc/erpc/blob/523aff271e56dea63a5ada8f4c23a5db2fe2cd04/test/config.yaml). The fleet has three upstreams. One is healthy and answers in 50 to 200 ms. One fails every call. One answers in 300 to 500 ms and fails 5% of calls. Each run sends 500 req/s for 30 s, with `max_attempt: 3` and `retry_after_in_millis: 20`. In the first four result columns, the fake upstreams report errors as HTTP 429 and 500. In the last column, they report errors as JSON-RPC `-32000` and `-32001` on HTTP 200, as eRPC's fake upstreams do.
+
+| Decider | p50 | p99 | Upstream calls for each request | Failed | Failed, with JSON-RPC errors |
+|---|---|---|---|---|---|
+| `ROUND_ROBIN` | 408 ms | 808 ms | 1.38 | 0.03% | 28.8% |
+| `PREFER_LEAST_ERRORS` | 126 ms | 203 ms | 1.01 | 0.04% | 0.38% |
+| `LEAST_LATENCY` | 131 ms | 473 ms | 1.03 | 0.03% | 2.3% |
+| `LEAST_LATENCY`, hedge after 100 ms | 130 ms | 288 ms | 1.72 | 0.01% | 25.2% |
+
+Each number comes from one of these methods:
+
+- Tests: `just ci`, then `cargo nextest run --all-targets --all-features` 20 times.
+- Coverage: a build with `RUSTFLAGS="-C instrument-coverage"` on the 1.88.0 toolchain, read with that toolchain's `llvm-cov`. The count leaves out the lines after each file's `#[cfg(test)]`. `cargo tarpaulin` 0.35.5 can't read the profiles that rustc 1.100.1 writes.
+- Load: `oha` against a fake JSON-RPC upstream modeled on eRPC's [`test/fake_server.go`](https://github.com/erpc/erpc/blob/523aff271e56dea63a5ada8f4c23a5db2fe2cd04/test/fake_server.go). The fake upstream and the script that drives the runs are not in the repo yet.
+
 ## Know the limits before you deploy
 
 The proxy has no authentication. If the proxy is reachable from outside your network, anyone can send calls that spend your upstream API keys. `application.host` defaults to `127.0.0.1` for this reason. Change it only when something in front of the proxy controls access.
