@@ -26,7 +26,7 @@ use crate::{
 
 pub trait Observer: Send + Sync + 'static {
     fn record(&self, upstream: &UpstreamId, record: CallRecord<'_>);
-    fn record_abandoned(&self, upstream: &UpstreamId, elapsed: Duration);
+    fn record_abandoned(&self, upstream: &UpstreamId, elapsed: Duration, hedge: bool);
     /// `overtaken` passed its `hedge_after`, so the timer started a call to `to`.
     fn record_hedge(&self, overtaken: &UpstreamId, to: &UpstreamId);
     /// The hedge from `overtaken` to `to` answered first.
@@ -243,13 +243,18 @@ impl Observer for MetricsObserver {
         }
     }
 
-    fn record_abandoned(&self, upstream: &UpstreamId, elapsed: Duration) {
+    fn record_abandoned(&self, upstream: &UpstreamId, elapsed: Duration, hedge: bool) {
         let Some(stat) = self.stats.get(upstream) else {
             warn!(event = "metrics_upstream_unknown", upstream = %upstream);
             return;
         };
         stat.abandoned.fetch_add(1, Ordering::Relaxed);
-        record_duration(&stat.buckets, &stat.duration_micros_total, elapsed);
+        let duration_micros = record_duration(&stat.buckets, &stat.duration_micros_total, elapsed);
+        if hedge {
+            stat.cancelled_hedges.fetch_add(1, Ordering::Relaxed);
+            stat.cancelled_hedges_micros_total
+                .fetch_add(duration_micros, Ordering::Relaxed);
+        }
     }
 }
 
@@ -485,13 +490,28 @@ mod tests {
         let observer = create_observer();
         let upstream_id = UpstreamId::new("upstream-1");
 
-        observer.record_abandoned(&upstream_id, Duration::from_micros(150_000));
+        observer.record_abandoned(&upstream_id, Duration::from_micros(150_000), false);
 
         let snapshot = observer.snapshot(&upstream_id).unwrap();
         assert_eq!(snapshot.abandoned, 1);
         assert_eq!(snapshot.success, 0);
         assert_eq!(snapshot.duration_micros_total, 150_000);
         assert_eq!(snapshot.buckets[5], 1, "the (100ms, 250ms] slot");
+    }
+
+    #[test]
+    fn a_cancelled_hedge_call_still_counts_in_the_metrics() {
+        let observer = create_observer();
+        let upstream_id = UpstreamId::new("upstream-1");
+
+        observer.record_abandoned(&upstream_id, Duration::from_micros(150_000), true);
+
+        let snapshot = observer.snapshot(&upstream_id).unwrap();
+        assert_eq!(snapshot.abandoned, 1);
+        assert_eq!(snapshot.duration_micros_total, 150_000);
+        assert_eq!(snapshot.buckets[5], 1);
+        assert_eq!(snapshot.cancelled_hedges, 1);
+        assert_eq!(snapshot.cancelled_hedges_micros_total, 150_000);
     }
 
     #[test]

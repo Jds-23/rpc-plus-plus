@@ -39,10 +39,12 @@ pub struct UpstreamStats {
     pub abandoned: AtomicU64,
 
     pub retryable_failures: AtomicU64,
+    pub cancelled_hedges: AtomicU64,
 
     pub buckets: [AtomicU64; BUCKET_BOUNDS_MICROS.len()],
     pub duration_micros_total: AtomicU64,
     pub retryable_failures_micros_total: AtomicU64,
+    pub cancelled_hedges_micros_total: AtomicU64,
 }
 
 impl UpstreamStats {
@@ -56,6 +58,7 @@ impl UpstreamStats {
             rpc_caller_fault: self.rpc_caller_fault.load(Ordering::Relaxed),
             abandoned: self.abandoned.load(Ordering::Relaxed),
             retryable_failures: self.retryable_failures.load(Ordering::Relaxed),
+            cancelled_hedges: self.cancelled_hedges.load(Ordering::Relaxed),
             buckets: self
                 .buckets
                 .each_ref()
@@ -63,6 +66,9 @@ impl UpstreamStats {
             duration_micros_total: self.duration_micros_total.load(Ordering::Relaxed),
             retryable_failures_micros_total: self
                 .retryable_failures_micros_total
+                .load(Ordering::Relaxed),
+            cancelled_hedges_micros_total: self
+                .cancelled_hedges_micros_total
                 .load(Ordering::Relaxed),
         }
     }
@@ -78,10 +84,12 @@ pub struct Snapshot {
     pub rpc_caller_fault: u64,
     pub abandoned: u64,
     pub retryable_failures: u64,
+    pub cancelled_hedges: u64,
 
     pub buckets: [u64; BUCKET_BOUNDS_MICROS.len()],
     pub duration_micros_total: u64,
     pub retryable_failures_micros_total: u64,
+    pub cancelled_hedges_micros_total: u64,
 }
 
 /// Hedges between one ordered pair of upstreams.
@@ -158,8 +166,10 @@ pub struct Diff {
     rpc_caller_fault: u64,
     abandoned: u64,
     retryable_failures: u64,
+    cancelled_hedges: u64,
     duration_micros: u64,
     retryable_failures_micros: u64,
+    cancelled_hedges_micros: u64,
 }
 
 impl Diff {
@@ -173,7 +183,7 @@ impl Diff {
         self.error() + self.success()
     }
     pub fn calls(&self) -> u64 {
-        self.answered() + self.abandoned
+        (self.answered() + self.abandoned).saturating_sub(self.cancelled_hedges)
     }
     pub fn error_rate(&self) -> f64 {
         let answered = self.answered();
@@ -193,7 +203,8 @@ impl Diff {
         }
         let measured_micros = self
             .duration_micros
-            .saturating_sub(self.retryable_failures_micros);
+            .saturating_sub(self.retryable_failures_micros)
+            .saturating_sub(self.cancelled_hedges_micros);
         let retryable_failures_cost_micros = self
             .retryable_failures
             .saturating_mul(penalty.as_micros() as u64)
@@ -217,8 +228,10 @@ impl Snapshot {
             rpc_caller_fault: d(|diff| diff.rpc_caller_fault),
             abandoned: d(|diff| diff.abandoned),
             retryable_failures: d(|diff| diff.retryable_failures),
+            cancelled_hedges: d(|diff| diff.cancelled_hedges),
             duration_micros: d(|diff| diff.duration_micros_total),
             retryable_failures_micros: d(|diff| diff.retryable_failures_micros_total),
+            cancelled_hedges_micros: d(|diff| diff.cancelled_hedges_micros_total),
         }
     }
 }
@@ -252,6 +265,15 @@ mod tests {
         fn abandoned(mut self, n: u64, each: Duration) -> Self {
             self.0.abandoned += n;
             self.0.duration_micros_total += n * each.as_micros() as u64;
+            self
+        }
+
+        fn cancelled_hedges(mut self, n: u64, each: Duration) -> Self {
+            let micros = n * each.as_micros() as u64;
+            self.0.abandoned += n;
+            self.0.cancelled_hedges += n;
+            self.0.duration_micros_total += micros;
+            self.0.cancelled_hedges_micros_total += micros;
             self
         }
 
@@ -351,6 +373,17 @@ mod tests {
         let window = Calls::default().abandoned(20, ms(50)).window();
 
         assert_eq!(window.latency_score(PENALTY), Some(ms(50)));
+    }
+
+    #[test]
+    fn cancelled_hedge_calls_are_left_out_of_the_score() {
+        let window = Calls::default()
+            .ok(10, ms(400))
+            .cancelled_hedges(30, ms(50))
+            .window();
+
+        assert_eq!(window.latency_score(PENALTY), Some(ms(400)));
+        assert_eq!(window.calls(), 10);
     }
 
     #[test]

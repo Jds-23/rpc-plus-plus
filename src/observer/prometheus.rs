@@ -518,7 +518,7 @@ rpc_attempt_duration_seconds_count{chain="main",upstream="alpha"} 1
             },
         );
 
-        observer.record_abandoned(&alpha, Duration::from_millis(150));
+        observer.record_abandoned(&alpha, Duration::from_millis(150), false);
 
         let actual = encode(&collector.collect(), ATTEMPTS_NAME);
 
