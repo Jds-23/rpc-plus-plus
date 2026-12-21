@@ -183,6 +183,9 @@ impl Diff {
             self.error() as f64 / answered as f64
         }
     }
+    /// The mean time of every call, with each retryable failure's own time left out, plus
+    /// `penalty` times the share of answered calls that failed retryably. An abandoned call
+    /// has no outcome, so it counts toward the mean but not toward the failure share.
     pub fn latency_score(&self, penalty: Duration) -> Option<Duration> {
         let calls = self.calls();
         if calls == 0 {
@@ -193,9 +196,11 @@ impl Diff {
             .saturating_sub(self.retryable_failures_micros);
         let retryable_failures_cost_micros = self
             .retryable_failures
-            .saturating_mul(penalty.as_micros() as u64);
+            .saturating_mul(penalty.as_micros() as u64)
+            .checked_div(self.answered())
+            .unwrap_or(0);
         Some(Duration::from_micros(
-            measured_micros.saturating_add(retryable_failures_cost_micros) / calls,
+            (measured_micros / calls).saturating_add(retryable_failures_cost_micros),
         ))
     }
 }
@@ -325,6 +330,27 @@ mod tests {
             0.0,
             "nobody waited for the answer, so it is neither a success nor an error"
         );
+    }
+
+    #[test]
+    fn abandoned_calls_do_not_dilute_the_failure_penalty() {
+        let window = Calls::default()
+            .retryable_failures(10, ms(200))
+            .abandoned(90, ms(50))
+            .window();
+
+        assert_eq!(
+            window.latency_score(PENALTY),
+            Some(ms(3045)),
+            "90×50ms / 100 calls, plus 3s because every answered call failed"
+        );
+    }
+
+    #[test]
+    fn a_window_of_abandoned_calls_pays_no_penalty() {
+        let window = Calls::default().abandoned(20, ms(50)).window();
+
+        assert_eq!(window.latency_score(PENALTY), Some(ms(50)));
     }
 
     #[test]

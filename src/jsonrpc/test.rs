@@ -33,6 +33,20 @@ fn rate_limit_is_a_retryable_fault() {
 }
 
 #[test]
+fn resource_not_found_is_a_retryable_fault() {
+    let body = Bytes::from(
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"resource not found"}}"#,
+    );
+    assert_eq!(
+        rpc_fault_in(&body),
+        Some(RpcFault {
+            code: -32001,
+            retryable: true
+        })
+    );
+}
+
+#[test]
 fn revert_is_final() {
     let body = Bytes::from(
         r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"execution reverted"}}"#,

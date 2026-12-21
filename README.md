@@ -39,7 +39,7 @@ With rpc-plus-plus in front of your providers, you can do the following:
 - **Route to the fastest provider.** The `LEAST_LATENCY` decider ranks upstreams by their recent response time and sends new calls to the fastest one. `PREFER_LEAST_ERRORS` ranks them by error rate instead. `ROUND_ROBIN` gives each upstream a turn.
 - **Cut tail latency.** With hedging on, the proxy sends a read to a second upstream when the first one is slow to answer. The first answer wins. The proxy never hedges writes.
 - **Send fewer duplicate calls.** With dedup on, concurrent calls that have the same `method` and `params` share one upstream call. Each caller still gets a response with its own `id`.
-- **Debug one call from the logs.** Every log line carries a `request_id`. Follow it to see which upstream the proxy tried, what each one returned, and how long each attempt took. Logs name an upstream by its `label` and never print its URL, so API keys stay out of the logs.
+- **Debug one call from the logs.** Every log line carries a `request_id`. Follow it to see which upstreams failed and why, which upstream answered, and how long the call took. Logs name an upstream by its `label` and never print its URL, so API keys stay out of the logs.
 - **Watch the whole fleet on one dashboard.** `GET /metrics` serves Prometheus metrics, and `docker compose` starts a Grafana dashboard that already shows them.
 - **Serve many chains from one process.** The proxy serves each chain under `chains:` at `/rpc/{chain}`, where `{chain}` is the chain name or its `chain_id`. Each chain has its own upstreams, decider, hedge state, and dedup state. At startup, the proxy sends `eth_chainId` to every upstream and refuses to start if one returns a different chain ID.
 - **Serve browser dapps.** CORS settings let pages on the origins that you list call `/rpc/{chain}`.
@@ -79,16 +79,16 @@ With rpc-plus-plus in front of your providers, you can do the following:
 
 ## See a failover in the logs
 
-Here is one `eth_blockNumber` call during an Alchemy rate limit, as JSON logs with the `timestamp` and `target` fields removed. All four lines carry the same `request_id`.
+Here is one `eth_blockNumber` call during an Alchemy rate limit, as JSON logs with the `timestamp` and `target` fields removed. Both lines carry the same `request_id`.
 
 ```json
-{"level":"INFO","event":"attempt_started","attempt":1,"upstream":"alchemy","hedge":false,"span":{"chain":"ethereum","request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
 {"level":"WARN","event":"attempt_failed","attempt":1,"upstream":"alchemy","duration_ms":41,"http_status":429,"error":"upstream returned error status","span":{"chain":"ethereum","request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
-{"level":"INFO","event":"attempt_started","attempt":2,"upstream":"drpc","hedge":false,"span":{"chain":"ethereum","request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
-{"level":"INFO","event":"attempt_succeeded","attempt":2,"upstream":"drpc","duration_ms":87,"http_status":200,"response_bytes":42,"span":{"chain":"ethereum","request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
+{"level":"INFO","event":"request_completed","attempts":2,"upstream":"drpc","duration_ms":129,"span":{"chain":"ethereum","request_id":"6f0c2a9e-4b1d-4f7a-9c3e-2d8b5a1e7f40","name":"proxy"}}
 ```
 
-The app got a normal response from `drpc`. The logs show why Alchemy didn't answer and how long each attempt took. `rpc_failovers_total{chain="ethereum",upstream="alchemy"}` goes up by one.
+The app got a normal response from `drpc`. The logs show why Alchemy didn't answer, which upstream answered, and how long the call took. `rpc_failovers_total{chain="ethereum",upstream="alchemy"}` goes up by one.
+
+At the default `RUST_LOG=info`, the proxy logs one line for each call and one more line for each failed attempt. To also log when each attempt starts and succeeds, set `RUST_LOG=info,rpc_plus_plus=debug`.
 
 ## Try it
 
@@ -128,7 +128,7 @@ In this section, you start the proxy against two public Ethereum endpoints and s
 
     The response is a normal JSON-RPC response, for example `{"jsonrpc":"2.0","id":1,"result":"0x15f3a2c"}`.
 
-4. Look at the proxy logs. One `attempt_started` line and one `attempt_succeeded` line share the `request_id` of your call, and they name the upstream that answered.
+4. Look at the proxy logs. One `request_completed` line has the `request_id` of your call, and it names the upstream that answered.
 
 To use your own providers, copy `settings.example.yaml` to `settings.yaml`. Put API keys in environment variables, or in a `.env` file in the working directory, and refer to them as `${ALCHEMY_KEY}` in the URL. `settings.yaml` is gitignored because a URL with a key in it is a secret.
 

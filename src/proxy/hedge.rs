@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use tracing::info;
+use tracing::debug;
 
 use crate::{
     observer::snapshot::HedgeSnapshot,
@@ -52,6 +52,7 @@ where
     let mut next = 0;
     let mut hedge = HedgeSnapshot { started: 0, won: 0 };
     let mut last_failure = None;
+    let mut final_failure = None;
 
     if limit > 0 {
         inflight.push(launch(&mut call, 0, Cause::First));
@@ -59,10 +60,11 @@ where
     }
 
     loop {
-        let more = next < limit;
+        let more = next < limit && final_failure.is_none();
         if inflight.is_empty() && !more {
+            let failure = final_failure.or(last_failure);
             return Raced {
-                result: Err(last_failure.map_or(Failure::NoUpstream, Failure::Call)),
+                result: Err(failure.map_or(Failure::NoUpstream, Failure::Call)),
                 started: next,
                 hedge,
             };
@@ -85,11 +87,7 @@ where
                     };
                 }
                 Err(failure) if !failure.is_retryable() => {
-                    return Raced {
-                        result: Err(Failure::Call(failure)),
-                        started: next,
-                        hedge,
-                    };
+                    final_failure.get_or_insert(failure);
                 }
                 Err(failure) => {
                     last_failure = Some(failure);
@@ -101,7 +99,7 @@ where
                 }
             },
             _ = tokio::time::sleep(hedge_after), if more => {
-                info!(
+                debug!(
                     event = "hedge_started",
                     attempt = next + 1,
                     upstream = %ranking[next].id(),
@@ -327,7 +325,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_final_error_ends_the_race() {
+    async fn a_final_error_with_nothing_in_flight_ends_the_race() {
         let (ranking, fakes) = ranking(&[(5, Verdict::Final), (10, Verdict::Succeeds)], 50);
         let started = Instant::now();
 
@@ -342,6 +340,60 @@ mod tests {
         );
         assert_eq!(started.elapsed(), Duration::from_millis(5));
         assert_eq!(fakes[1].entered.get(), 0, "nothing else was started");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_final_error_waits_for_the_legs_still_running() {
+        let (ranking, fakes) = ranking(&[(200, Verdict::Succeeds), (10, Verdict::Final)], 50);
+        let started = Instant::now();
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert_eq!(
+            answer(&out),
+            Ok("first"),
+            "the hedge's final error threw away the original, which was still running"
+        );
+        assert_eq!(started.elapsed(), Duration::from_millis(200));
+        assert_eq!(out.hedge.started, 1);
+        assert_eq!(out.hedge.won, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_final_error_starts_no_new_call() {
+        let (ranking, fakes) = ranking(
+            &[
+                (200, Verdict::Succeeds),
+                (10, Verdict::Final),
+                (10, Verdict::Succeeds),
+            ],
+            50,
+        );
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert_eq!(answer(&out), Ok("first"));
+        assert_eq!(out.started, 2);
+        assert_eq!(
+            fakes[2].entered.get(),
+            0,
+            "after a final error the race only waits for the calls it already made"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_final_error_outlives_a_later_retryable_one() {
+        let (ranking, fakes) = ranking(&[(200, Verdict::Fails), (10, Verdict::Final)], 50);
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert!(
+            matches!(
+                out.result,
+                Err(Failure::Call(CallError::RpcError { code: 3, .. }))
+            ),
+            "the caller gets the upstream's own answer, not the timeout that came after it"
+        );
     }
 
     #[tokio::test(start_paused = true)]

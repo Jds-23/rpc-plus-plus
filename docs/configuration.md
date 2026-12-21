@@ -12,7 +12,7 @@ application:
   host: 127.0.0.1
   proxy:                      # default for every chain
     max_attempt: 3
-    retry_after_in_millis: 1000
+    retry_after_in_millis: 0
     rpc_timeout_in_millis: 3000
     max_response_bytes: 10485760
     hedge:
@@ -58,7 +58,7 @@ chains:                       # required, at least one
 
 `max_attempt` is the largest number of upstream calls that one request can make.
 
-`retry_after_in_millis` is the wait before a retry, in milliseconds. `0` retries at once.
+`retry_after_in_millis` is the wait before the proxy retries a call on the next upstream, in milliseconds. The default is `0`, which retries at once. The next upstream is a different provider, so a wait rarely helps it answer.
 
 `rpc_timeout_in_millis` is how long the proxy waits for one upstream call, in milliseconds. The value must be at least 1. The `LEAST_LATENCY` decider also scores a failed call as this long.
 
@@ -146,7 +146,7 @@ At startup, the proxy also reads a `.env` file from the working directory, if th
 |---|---|
 | `ROUND_ROBIN` | Each upstream in turn. |
 | `PREFER_LEAST_ERRORS` | Lowest error rate first, over a rolling window. The ranking rebuilds every 15 seconds and logs a `ranking_rebuilt` line. Design: [v0.2.1-DECIDER.md](design/v0.2.1-DECIDER.md). |
-| `LEAST_LATENCY` | Lowest mean response time first, over a rolling window. A failed call counts as `rpc_timeout_in_millis`. The ranking rebuilds every 15 seconds. One request in 20 goes to a lower-ranked upstream first, so the proxy keeps a current time for every upstream. Design: [v0.5-LATENCY.md](design/v0.5-LATENCY.md). |
+| `LEAST_LATENCY` | Lowest mean response time first, over a rolling window. A failed call counts as `rpc_timeout_in_millis`. A hedge call that the proxy cancels counts at the time it ran, and it does not lower the share of failed calls. The ranking rebuilds every 15 seconds. One request in 20 goes to a lower-ranked upstream first, so the proxy keeps a current time for every upstream. Design: [v0.5-LATENCY.md](design/v0.5-LATENCY.md). |
 
 ## Old key names
 

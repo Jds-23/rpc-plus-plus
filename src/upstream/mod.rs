@@ -20,7 +20,7 @@ pub(crate) const DEFAULT_RPC_TIMEOUT_IN_MILLIS: u64 = 3000;
 const DEFAULT_HEDGE_AFTER_IN_MILLIS: u64 = 250;
 const DEFAULT_MAX_RESPONSE_BYTES: u64 = 10 * 1024 * 1024;
 
-const POOL_MAX_IDLE_PER_HOST: usize = 32;
+const POOL_MAX_IDLE_PER_HOST: usize = 256;
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Clone, PartialEq, Eq, Hash)]

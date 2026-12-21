@@ -1,6 +1,6 @@
 use axum::body::Bytes;
 use tokio::time::Instant;
-use tracing::{info, warn};
+use tracing::{debug, warn};
 
 use crate::{
     observer::Observer,
@@ -51,7 +51,7 @@ pub(super) async fn try_once(
     hedge: bool,
 ) -> Result<Reply, CallError> {
     let id = upstream.id();
-    info!(
+    debug!(
         event = "attempt_started",
         attempt,
         upstream = %id,
@@ -66,7 +66,7 @@ pub(super) async fn try_once(
             http_status,
             response_body,
         }) => {
-            info!(
+            debug!(
                 event = "attempt_succeeded",
                 attempt,
                 upstream = %id,

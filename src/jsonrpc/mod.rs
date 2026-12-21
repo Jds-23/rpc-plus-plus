@@ -10,6 +10,7 @@ pub(crate) const JSONRPC_INVALID_REQUEST: i64 = -32600;
 pub(crate) const JSONRPC_INTERNAL_ERROR: i64 = -32603;
 const LIMIT_EXCEEDED: i64 = -32005;
 const RESOURCE_UNAVAILABLE: i64 = -32002;
+const RESOURCE_NOT_FOUND: i64 = -32001;
 const GETH_SERVER_ERROR: i64 = -32000;
 
 pub enum Shape {
@@ -70,6 +71,8 @@ pub(crate) fn rpc_fault_in(body: &Bytes) -> Option<RpcFault> {
 fn is_retryable(code: i64, message: &[u8]) -> bool {
     match code {
         LIMIT_EXCEEDED | RESOURCE_UNAVAILABLE | JSONRPC_INTERNAL_ERROR => true,
+        // A node behind the head answers this for data the rest of the fleet has.
+        RESOURCE_NOT_FOUND => true,
         // geth's catch-all. A revert is deterministic — every upstream reverts it.
         GETH_SERVER_ERROR => REVERTED.find(message).is_none(),
         _ => false,
