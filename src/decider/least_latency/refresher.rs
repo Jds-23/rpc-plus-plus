@@ -241,7 +241,7 @@ mod tests {
     fn record_abandoned(observer: &MetricsObserver, label: &str, n: u64, each: Duration) {
         let id = UpstreamId::new(label);
         for _ in 0..n {
-            observer.record_abandoned(&id, each);
+            observer.record_abandoned(&id, each, false);
         }
     }
 

@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures_util::future::join_all;
 use reqwest::StatusCode;
@@ -6,7 +9,7 @@ use rpc_plus_plus::{
     config::{Settings, UpstreamSettings},
     observer::{
         MetricsObserver,
-        snapshot::{HedgeSnapshot, RequestSnapshot},
+        snapshot::{HedgeSnapshot, RequestSnapshot, Snapshot},
     },
     upstream::UpstreamId,
 };
@@ -226,6 +229,32 @@ async fn an_overtaken_call_is_recorded_as_abandoned_at_the_overtake() {
         (50_000..500_000).contains(&slow.duration_micros_total),
         "dropped once the hedge answered, past hedge_after and short of its 500ms: {}us",
         slow.duration_micros_total
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_hedge_call_leaves_its_upstream_unscored() {
+    let first = mock_rpc_server::slow("0xa", Duration::from_millis(150)).await;
+    let hedge = mock_rpc_server::slow("0xb", Duration::from_millis(500)).await;
+    let mut settings = settings(vec![rpc("first", first.uri()), rpc("hedge", hedge.uri())]);
+    settings.application.proxy.hedge.enabled = true;
+    settings.application.proxy.hedge.after_in_millis = 50;
+    let (ids, observer) = observer(&["first", "hedge"]);
+    let addr = spawn_app_with_observer(settings, observer.clone()).await;
+
+    assert_eq!(post(&addr).await.status(), 200);
+
+    let hedge = observer.snapshot(&ids[1]).unwrap();
+    assert_eq!(
+        hedge.abandoned, 1,
+        "the metric still counts the cancelled call"
+    );
+    assert_eq!(
+        hedge
+            .diff(&Snapshot::default())
+            .latency_score(Duration::from_secs(3)),
+        None,
+        "cancelled about 100ms in, when first answered; that time measures first, not hedge"
     );
 }
 

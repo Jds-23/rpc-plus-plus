@@ -16,15 +16,17 @@ struct Attempt<'a> {
     upstream: &'a UpstreamId,
     started: Instant,
     armed: bool,
+    hedge: bool,
 }
 
 impl<'a> Attempt<'a> {
-    fn start(observer: &'a dyn Observer, upstream: &'a UpstreamId) -> Self {
+    fn start(observer: &'a dyn Observer, upstream: &'a UpstreamId, hedge: bool) -> Self {
         Attempt {
             observer,
             upstream,
             started: Instant::now(),
             armed: true,
+            hedge,
         }
     }
 
@@ -38,7 +40,7 @@ impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.observer
-                .record_abandoned(self.upstream, self.started.elapsed());
+                .record_abandoned(self.upstream, self.started.elapsed(), self.hedge);
         }
     }
 }
@@ -57,7 +59,7 @@ pub(super) async fn try_once(
         upstream = %id,
         hedge,
     );
-    let in_flight = Attempt::start(observer, id);
+    let in_flight = Attempt::start(observer, id, hedge);
     let call = upstream.call(body).await;
     in_flight.finish(call.record());
     let duration = call.duration.as_millis() as u64;
@@ -143,7 +145,7 @@ mod tests {
     fn a_finished_attempt_records_once() {
         let (observer, id) = observer();
 
-        Attempt::start(&observer, &id).finish(CallRecord {
+        Attempt::start(&observer, &id, false).finish(CallRecord {
             outcome: Ok(StatusCode::OK),
             duration: Duration::from_millis(20),
         });
@@ -160,7 +162,7 @@ mod tests {
 
         let deadline = Duration::from_millis(150);
         let dropped = tokio::time::timeout(deadline, async {
-            let _attempt = Attempt::start(&observer, &id);
+            let _attempt = Attempt::start(&observer, &id, false);
             std::future::pending::<()>().await
         })
         .await;
