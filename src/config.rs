@@ -241,7 +241,7 @@ where
     let config = Config::builder()
         .set_default("application.host", "127.0.0.1")?
         .set_default("application.proxy.max_attempt", 3)?
-        .set_default("application.proxy.retry_after_in_millis", 1000)?
+        .set_default("application.proxy.retry_after_in_millis", 0)?
         .set_default("application.proxy.rpc_timeout_in_millis", 3000)?
         .set_default("application.proxy.max_response_bytes", 10 * 1024 * 1024)?
         .set_default("application.proxy.hedge.enabled", false)?
@@ -626,7 +626,7 @@ application:
             settings.application.proxy.max_response_bytes,
             10 * 1024 * 1024
         );
-        assert_eq!(settings.application.proxy.retry_after_in_millis, 1000);
+        assert_eq!(settings.application.proxy.retry_after_in_millis, 0);
         assert_eq!(settings.chains[0].decider, DeciderKind::RoundRobin);
         assert!(!settings.application.proxy.hedge.enabled);
         assert_eq!(settings.application.proxy.hedge.after_in_millis, 250);

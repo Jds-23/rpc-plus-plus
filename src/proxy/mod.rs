@@ -48,7 +48,7 @@ impl fmt::Display for RequestId {
         self.0.fmt(f)
     }
 }
-const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(1);
+const DEFAULT_RETRY_AFTER: Duration = Duration::ZERO;
 
 pub struct Pipeline {
     core: Arc<Core>,

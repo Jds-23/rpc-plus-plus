@@ -12,7 +12,7 @@ application:
   host: 127.0.0.1
   proxy:                      # default for every chain
     max_attempt: 3
-    retry_after_in_millis: 1000
+    retry_after_in_millis: 0
     rpc_timeout_in_millis: 3000
     max_response_bytes: 10485760
     hedge:
@@ -58,7 +58,7 @@ chains:                       # required, at least one
 
 `max_attempt` is the largest number of upstream calls that one request can make.
 
-`retry_after_in_millis` is the wait before a retry, in milliseconds. `0` retries at once.
+`retry_after_in_millis` is the wait before the proxy retries a call on the next upstream, in milliseconds. The default is `0`, which retries at once. The next upstream is a different provider, so a wait rarely helps it answer.
 
 `rpc_timeout_in_millis` is how long the proxy waits for one upstream call, in milliseconds. The value must be at least 1. The `LEAST_LATENCY` decider also scores a failed call as this long.
 
