@@ -433,7 +433,7 @@ fn micro(dir: &Path) -> String {
         let cell = |v: Option<f64>| v.map_or_else(|| DASH.to_string(), fmt_ns);
         let text = match (b, h) {
             (Some(b), Some(h)) => {
-                let (t, f) = change(Rule::Lower(0.10), b, h);
+                let (t, f) = change(Rule::Lower(0.25), b, h);
                 mark(t, f)
             }
             _ => DASH.to_string(),
