@@ -11,11 +11,11 @@ fmt-check:
     cargo fmt --all --check
 
 clippy:
-    cargo clippy --all-targets --all-features -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # just test [filter...], e.g. `just test observer`
 test *args:
-    cargo nextest run --all-targets --all-features {{args}}
+    cargo nextest run --workspace --all-targets --all-features {{args}}
 
 # one tests/<name>.rs file, e.g. `just test-file observer`
 test-file name *args:
