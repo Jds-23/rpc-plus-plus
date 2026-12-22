@@ -30,6 +30,11 @@ dotenvy = "0.15.7"
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["test-util"] }
 wiremock = "0.6.5"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "hot_paths"
+harness = false
 
 [workspace]
 members = [".", "xtask"]

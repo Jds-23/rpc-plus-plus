@@ -29,5 +29,8 @@ fix:
     cargo fmt --all
     cargo clippy --all-targets --all-features --fix --allow-dirty --allow-staged -- -D warnings
 
+bench-micro *args:
+    cargo bench --bench hot_paths {{args}}
+
 run:
     cargo run
