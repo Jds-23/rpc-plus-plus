@@ -3,8 +3,10 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use xtask::{
+    bench,
     fakeup::{self, Spec},
-    scenarios::{self, Group, PROXY_PORT},
+    proc,
+    scenarios::Group,
 };
 
 #[derive(Parser)]
@@ -38,28 +40,28 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Bench {
-            group, only, secs, ..
+            group,
+            tag,
+            only,
+            secs,
         } => {
-            for mut sc in scenarios::group(group) {
-                if !only.is_empty() && !only.iter().any(|p| sc.name.starts_with(&format!("{p} "))) {
-                    continue;
-                }
-                if let Some(secs) = secs {
-                    sc.secs = secs;
-                }
-                println!("{} ({}s)", sc.name, sc.secs);
-                if !sc.direct {
-                    println!("{}", scenarios::config_yaml(&sc, PROXY_PORT));
-                }
+            let load_cpus = proc::load_cpus(proc::proxy_cpus().as_deref());
+            if let Some(cpus) = &load_cpus {
+                proc::pin_self(cpus)?;
             }
-            Ok(())
+            tokio::runtime::Runtime::new()?.block_on(bench::run(bench::Options {
+                group,
+                tag,
+                only,
+                secs,
+                load_cpus,
+            }))
         }
         Command::BenchCompare { .. } => bail!("bench-compare is not implemented yet"),
-        Command::Fakeup { specs } => {
+        Command::Fakeup { specs } => tokio::runtime::Runtime::new()?.block_on(async {
             let mut tasks = Vec::new();
             for spec in specs {
                 let (_, task) = fakeup::serve(spec).await?;
@@ -71,6 +73,6 @@ async fn main() -> Result<()> {
                 t.abort();
             }
             Ok(())
-        }
+        }),
     }
 }
