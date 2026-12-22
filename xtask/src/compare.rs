@@ -240,7 +240,7 @@ fn measures() -> Vec<Measure> {
             label: "p99, c=32, `warn`",
             value: |r| field(r, "C", "p99_ms"),
             fmt: fmt_ms,
-            rule: lat,
+            rule: Rule::Lower(0.40),
         },
         Measure {
             label: "Log volume at `info`",
@@ -461,7 +461,12 @@ pub fn render(base: &Value, head: &Value, criterion: Option<&Path>) -> String {
     if regressions == 0 {
         out.push_str("No regressions past the thresholds.\n\n");
     } else {
-        let _ = write!(out, "{regressions} regressions flagged\n\n");
+        let noun = if regressions == 1 {
+            "regression"
+        } else {
+            "regressions"
+        };
+        let _ = write!(out, "{regressions} {noun} flagged.\n\n");
     }
     out.push_str(&all_scenarios(b, h));
     if let Some(dir) = criterion.filter(|d| d.is_dir()) {
