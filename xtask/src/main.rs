@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 use xtask::{
-    bench,
+    bench, compare,
     fakeup::{self, Spec},
     proc,
     scenarios::Group,
@@ -60,7 +60,11 @@ fn main() -> Result<()> {
                 load_cpus,
             }))
         }
-        Command::BenchCompare { .. } => bail!("bench-compare is not implemented yet"),
+        Command::BenchCompare {
+            base,
+            head,
+            criterion,
+        } => compare::run(&base, &head, criterion.as_deref()),
         Command::Fakeup { specs } => tokio::runtime::Runtime::new()?.block_on(async {
             let mut tasks = Vec::new();
             for spec in specs {
