@@ -76,4 +76,4 @@ The tarball holds one JSON file for each group, `machine.txt`, and the full log.
 
 ## On pull requests
 
-A CI job posts a comment on each pull request that compares the merge base with main against the head. The numbers are relative to the CI runner.
+A CI job builds the merge base of the pull request and its base branch, and the head. It runs the `core` scenarios for 5 seconds each and the micro-benchmarks on both, then posts the comparison as a comment. The comment flags micro-benchmark changes above 25% and only reports; it never fails the check. The job skips pull requests from forks. The numbers are relative to the CI runner.

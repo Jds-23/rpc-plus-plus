@@ -203,22 +203,25 @@ pub fn load_cpus(proxy: Option<&str>) -> Option<String> {
     if let Some(spec) = std::env::var("LOAD_CPUS").ok().filter(|s| !s.is_empty()) {
         return Some(spec);
     }
-    let mut reserved = BTreeSet::new();
-    for c in parse_cpus(proxy?) {
-        match std::fs::read_to_string(format!(
+    let pinned = parse_cpus(proxy?);
+    let mut reserved = pinned.clone();
+    for c in &pinned {
+        if let Ok(sib) = std::fs::read_to_string(format!(
             "/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list"
         )) {
-            Ok(sib) => reserved.extend(parse_cpus(sib.trim())),
-            Err(_) => {
-                reserved.insert(c);
-            }
+            reserved.extend(parse_cpus(sib.trim()));
         }
     }
-    let rest: Vec<String> = (0..cpu_count())
-        .filter(|c| !reserved.contains(c))
-        .map(|c| c.to_string())
-        .collect();
-    Some(rest.join(","))
+    let outside = |set: &BTreeSet<usize>| -> Vec<String> {
+        (0..cpu_count())
+            .filter(|c| !set.contains(c))
+            .map(|c| c.to_string())
+            .collect()
+    };
+    let rest = Some(outside(&reserved))
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| outside(&pinned));
+    (!rest.is_empty()).then(|| rest.join(","))
 }
 
 #[cfg(target_os = "linux")]
