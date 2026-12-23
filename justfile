@@ -29,6 +29,12 @@ fix:
     cargo fmt --all
     cargo clippy --all-targets --all-features --fix --allow-dirty --allow-staged -- -D warnings
 
+bench *args:
+    cargo xtask bench {{args}}
+
+bench-compare base head *args:
+    cargo xtask bench-compare {{base}} {{head}} {{args}}
+
 bench-micro *args:
     cargo bench --bench hot_paths {{args}}
 
