@@ -1,5 +1,11 @@
 # rpc-plus-plus
 
+## Working rules
+
+1. Always split work between subagents. The main agent never implements: it plans, delegates, reviews, and reports.
+2. Keep code simple and changes small. Match surrounding code; preserve unrelated work.
+3. No comments and no doc comments, anywhere. Code names the spec quantity. This overrides the exceptions that `comment-sicko` keeps.
+
 ## Checks
 
 Run checks through `just` (same recipes CI uses): `just ci` before handing work back, `just test <filter>` or `just test-file <name>` for targeted runs. `just` lists all recipes.

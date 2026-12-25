@@ -1,44 +1,53 @@
-# eRPC gaps, ranked by value for effort
+# eRPC gaps, ranked by importance
 
-Every ✗ from [erpc-comparison.md](erpc-comparison.md), ordered so the cheapest high-value work
-comes first. Effort is an estimate against today's code: **S** fits in one PR, **M** needs a
-design doc, **L** spans releases. Value is weighed against [spec.md](spec.md) and the risks
-in the README.
+This page lists what [eRPC](https://github.com/erpc/erpc) has and rpc-plus-plus does not, most important first. For the full feature comparison, see [erpc-comparison.md](erpc-comparison.md).
 
-## Tier 1 — quick wins (S effort, high value)
+The rpc-plus-plus column was checked against `src/` on `main` on 2026-12-25. The eRPC column comes from [docs.erpc.cloud](https://docs.erpc.cloud/), read on the same date, not from running eRPC.
 
-| # | Gap | Effort | Value | Why it pays | Where it lands |
-|---|---|---|---|---|---|
-| 1 | Static API-key auth | S | High | A reachable proxy is an open relay spending upstream keys (README). Spec §3.5 asks for exactly a static key list. | axum middleware in `http/`; key list in `config.rs` via `${VAR}` |
-| 2 | Upstream ejection (circuit breaker) | S | High | Spec §4.2: a dark upstream leaves the pool *immediately* and comes back on recovery. `PREFER_LEAST_ERRORS` only re-ranks it every 15s, it never drops it. | Threshold + cooldown on the ranking in `decider/prefer_least_errors/` |
-| 3 | Readiness in `/healthz` | S | Medium | Today it returns `OK` unconditionally, so a proxy with every upstream down still looks healthy to Docker / a load balancer. | `http/healthz.rs`: report not-ready when `Decider::ready()` is false. Not `decide(1)`: it mutates routing state and fails open |
-| 4 | Grafana dashboard | S | Medium | Spec §3.2 deliverable; the metrics already exist (attempts, duration, hedges, hedge wins). | Provisioned JSON in `docker-compose.yml` |
-| 5 | CORS | S | Medium | Browser dapps can't call the proxy at all without it. | `tower_http::cors::CorsLayer` in `http/mod.rs`, origins in config |
-| 6 | Hedge `eth_sendRawTransaction` | S | Medium | Faster mempool propagation. Safe because a signed raw tx is idempotent by hash and nonce. | Let it through `is_write` in the hedger only; map a slower leg's "already known" to success |
+The ranking puts wrong or failed answers first, then security, cost, scale, and convenience. Effort is an estimate against the current code: **S** fits in one PR, **M** needs a design doc, and **L** spans releases.
 
-## Tier 2 — bigger bets worth making (M–L effort, high value)
+## Critical
 
-| # | Gap | Effort | Value | Why it pays | Where it lands |
-|---|---|---|---|---|---|
-| 7 | JSON-RPC batch support | M | High | viem and ethers batch by default; today those clients get HTTP 400. | Fan each element through `Pipeline`, reassemble by `id`; reuses dedup + hedge per element |
-| 8 | Least-latency decider | M | High | Spec §3.1, first feature listed. Attempt duration is already observed. | New `Decider` beside `prefer_least_errors/`, same refresher pattern |
-| 9 | Per-upstream rate limits | M | Medium | Keeps hedging and retries from blowing provider quotas; eRPC warns hedges are paid duplicates. | Token bucket per `Upstream`; a limited upstream is skipped like a failing one |
-| 10 | Redis finality-aware cache | L | High | Spec §3.3 / §4.4: repeated finalized reads cost nothing. Next release per the v0.4 doc. | New layer ahead of singleflight; needs finality rules per method |
+| # | Gap | rpc-plus-plus today | eRPC | Why it matters | Effort | Issue |
+|---|---|---|---|---|---|---|
+| 1 | Circuit breaker | `PREFER_LEAST_ERRORS` and `LEAST_LATENCY` re-rank every 15 seconds and never drop an upstream. `ROUND_ROBIN` keeps sending to a dead one. | Removes an upstream at a failure threshold, probes it after a cooldown, and re-admits it. Can apply per method. | With the default settings, a dead upstream can cost a request a 3-second timeout. Spec §4.2 asks for immediate removal. | M | #38, #82 |
+| 2 | Block-head tracking | None. A lagging node looks healthy. | Polls the latest and finalized blocks of each upstream, benches stalled heads, and serves a block that a quorum has. | `LEAST_LATENCY` can prefer a fast node with old data, and the block number can go backward between calls. The cache (#6) also needs the finalized block. | M | #107 |
+| 3 | Missing-data retry | `"result": null` counts as a success and goes back to the caller. A not-found error (`-32001`) does move to the next upstream. | Retries empty results, paced to block time. | A lagging node can report that a receipt or block does not exist when another node has it. | S to M | #109 |
+| 4 | JSON-RPC batches | HTTP `400` | Splits a batch, runs the calls in parallel, and merges the results in order. | A client that sends batches can't use the proxy. | M | #43 |
+| 5 | Authentication | None | Token, JWT, SIWE, and IP allowlist. | Anyone who can reach the proxy can spend the upstream API keys. | S | #37 |
 
-## Tier 3 — nice to have (M effort, low–medium value)
+## High
 
-| # | Gap | Effort | Value | Note |
-|---|---|---|---|---|
-| 11 | `eth_getLogs` range splitting | M | Medium | Helps providers with block-range caps; depends on batch-style fan-out (#7). |
-| 12 | Error normalization | M | Low–Medium | Per-provider error mapping; ongoing maintenance. |
-| 13 | OpenTelemetry tracing | M | Low | `request_id` across attempts already makes one request debuggable from logs alone. |
-| 14 | `validate` / `dump` CLI | S | Low | Startup already validates config and fails loudly. |
+| # | Gap | rpc-plus-plus today | eRPC | Why it matters | Effort | Issue |
+|---|---|---|---|---|---|---|
+| 6 | Finality-aware cache | None. Dedup shares a call only while it is in flight. | Caches by finality, with a choice of storage drivers. | Repeated reads of finalized data cost an upstream call each time. Spec §3.3. | L | #46 |
+| 7 | Rate limits and budgets | None | Limits per auth strategy, project, network, and upstream, with auto-tuning on `429`. | Hedges and retries use up provider quota. | M | #45 |
+| 8 | Method-aware routing | Error `-32601` is not retryable, so it goes straight to the caller. | Tries other upstreams, and can skip an upstream for that method for 10 minutes. | One node without `debug_` or `trace_` methods fails a call that another node can serve. | S for failover, M for routing | #108, #23 (part) |
+| 9 | Request deadline and per-method limits | One timeout per attempt, the same for all methods. | Nested timeouts, per method, that can adapt to observed latency. | With the default settings, a request without hedging can take about 9 seconds: three 3-second attempts. | S for a deadline, M for per-method limits | #110, #23 (part) |
+| 10 | Working readiness probe | `/healthz` exists, but no decider overrides `Decider::ready()`, so it always returns `200`. | Eight probe strategies, and `503` while draining. | A load balancer keeps sending traffic to a proxy whose upstreams are all down. | S, after #1 | #82 |
 
-## Tier 4 — skip for now (L effort, outside scope)
+## Medium
 
-| Gap | Why skip |
-|---|---|
-| Multi-tenant projects | Multichain shipped. One process serves many chains at `/rpc/{name\|chain_id}`. Projects with their own networks, upstreams, auth and budgets would reshape routing and config again. |
-| Consensus / integrity checks | Multiplies upstream cost per request; needs a response comparison model. |
-| Provider auto-config | Spec §5 lists upstream auto-discovery as out of scope. |
-| Admin API, shadow upstreams, static responses | Spec §5 lists an admin control plane as out of scope. |
+| # | Gap | rpc-plus-plus today | eRPC | Why it matters | Effort | Issue |
+|---|---|---|---|---|---|---|
+| 11 | `eth_getLogs` splitting | None | Splits by block range, and bisects when an upstream rejects the range. | Indexers hit provider range caps. | M | #50 |
+| 12 | WebSocket and `eth_subscribe` | HTTP only | Available, off by default. Clients share upstream subscriptions. | Live dapps and bots need it. Spec §5 puts it out of MVP scope. | L | none |
+| 13 | Hedged `eth_sendRawTransaction` | With hedging on, a write goes to one upstream with no retry. | Can hedge it. | One failing upstream loses the send. | S | #42 |
+| 14 | Error normalization | Passed through | The same codes across providers. | Callers must handle the error format of each provider. | M | #47 |
+| 15 | Integrity checks and consensus | None | Opt-in structural checks, and agreement across upstreams. | Protects against a node that returns wrong data. Bridges and oracles need it. Consensus multiplies upstream cost. | L | none |
+
+## Low
+
+| # | Gap | rpc-plus-plus today | eRPC | Why it matters | Effort | Issue |
+|---|---|---|---|---|---|---|
+| 16 | OpenTelemetry tracing | Logs that share a `request_id` | Available | The logs already make one request debuggable. | M | #48 |
+| 17 | `validate` and `dump` commands | Startup validates the config. | Available | CI can check a config before a deploy. | S | #49 |
+| 18 | Per-request directives | None | HTTP headers and query parameters change routing, caching, or validation for one request. | Useful to advanced callers. | M | none |
+| 19 | State shared between replicas | Each process keeps its own | Shared through Redis | Matters only with many replicas. | M | none |
+| 20 | Provider auto-config | URLs by hand | One key covers every chain of a provider. | Saves setup time. Spec §5 puts auto-discovery out of scope. | L | none |
+| 21 | Admin API, cordoning, shadow upstreams, projects | None | Available | Operator and multi-tenant features. Spec §5 puts a control plane out of scope. | L | none |
+| 22 | TLS listener, Solana | None | Available | A reverse proxy can handle TLS. The spec covers Ethereum only. | M for TLS, L for Solana | none |
+
+## Suggested order of work
+
+Start with 1, 3, 5, 2, 4, then 6. Gaps 3 and 5 are small, and gap 2 comes before gap 6 because the cache needs the finalized block.
