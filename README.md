@@ -157,7 +157,7 @@ Each design doc under [docs/design/](docs/design/) lists the known gaps of its r
 - [Metrics and dashboard reference](docs/metrics.md): every metric, its labels, and the Grafana panels.
 - [Source layout](docs/layout.md): what each module in `src/` does, and the names that changed in v0.2.1.
 - [Product spec](docs/spec.md): the full feature set the project aims at.
-- [Comparison with eRPC](docs/erpc-comparison.md) and [eRPC gaps ranked by value for effort](docs/erpc-gap-priorities.md).
+- [Comparison with eRPC](docs/erpc-comparison.md) and [eRPC gaps ranked by importance](docs/erpc-gap-priorities.md).
 - Design docs: [v0.1](docs/design/v0.1.md) with the log schema, [error-rate decider](docs/design/v0.2.1-DECIDER.md), [hedging](docs/design/v0.3-HEDGING.md), [dedup](docs/design/v0.4-DEDUP.md), and [least-latency decider](docs/design/v0.5-LATENCY.md).
 
 ## Contribute
