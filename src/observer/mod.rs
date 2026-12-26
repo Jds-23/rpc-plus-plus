@@ -32,7 +32,7 @@ pub trait Observer: Send + Sync + 'static {
     /// The hedge from `overtaken` to `to` answered first.
     fn record_hedge_win(&self, overtaken: &UpstreamId, to: &UpstreamId);
     fn record_coalesced(&self);
-    /// `from` failed retryably and the ranking moved on to the next upstream.
+    /// `from` failed retryably or lacks the method, and the ranking moved on to the next upstream.
     fn record_failover(&self, from: &UpstreamId);
     /// Once per request that ran its own ranking, however it ended.
     fn record_request(
@@ -241,6 +241,13 @@ impl Observer for MetricsObserver {
             stat.retryable_failures_micros_total
                 .fetch_add(duration_micros, Ordering::Relaxed);
         }
+        if let Err(err) = &record.outcome
+            && err.is_method_not_found()
+        {
+            stat.methods_not_found.fetch_add(1, Ordering::Relaxed);
+            stat.methods_not_found_micros_total
+                .fetch_add(duration_micros, Ordering::Relaxed);
+        }
     }
 
     fn record_abandoned(&self, upstream: &UpstreamId, elapsed: Duration, hedge: bool) {
@@ -276,6 +283,7 @@ fn record_duration(
 
 #[cfg(test)]
 mod tests {
+    use axum::body::Bytes;
     use reqwest::StatusCode;
 
     use super::*;
@@ -512,6 +520,32 @@ mod tests {
         assert_eq!(snapshot.buckets[5], 1);
         assert_eq!(snapshot.cancelled_hedges, 1);
         assert_eq!(snapshot.cancelled_hedges_micros_total, 150_000);
+    }
+
+    #[test]
+    fn only_method_not_found_is_left_out_of_the_answered_calls() {
+        let observer = create_observer();
+        let upstream_id = UpstreamId::new("upstream-1");
+
+        for code in [-32601, -32602] {
+            observer.record(
+                &upstream_id,
+                CallRecord {
+                    outcome: Err(&CallError::RpcError {
+                        http_status: StatusCode::OK,
+                        code,
+                        retryable: false,
+                        body: Bytes::new(),
+                    }),
+                    duration: Duration::from_millis(20),
+                },
+            );
+        }
+
+        let snapshot = observer.snapshot(&upstream_id).unwrap();
+        assert_eq!(snapshot.rpc_caller_fault, 2, "the metrics count both");
+        assert_eq!(snapshot.duration_micros_total, 40_000);
+        assert_eq!(snapshot.diff(&Snapshot::default()).answered(), 1);
     }
 
     #[test]

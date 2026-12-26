@@ -201,10 +201,10 @@ async fn run(
     received_at: Instant,
 ) -> Reply {
     let method = method_label(&body);
-    let finished = match (core.dispatch, is_write_method(method)) {
-        (_, true) => core.send_once(&ranking, &body, method).await,
-        (Dispatch::Hedged, false) => core.race(&ranking, &body, method).await,
-        (Dispatch::Sequential, false) => core.walk(&ranking, &body, method).await,
+    let is_write = is_write_method(method);
+    let finished = match core.dispatch {
+        Dispatch::Hedged if !is_write => core.race(&ranking, &body, method).await,
+        _ => core.walk(&ranking, &body, method, !is_write).await,
     };
     core.observer.record_request(
         method,
@@ -230,10 +230,14 @@ impl Core {
         ranking: &'c [Arc<Upstream>],
         body: &Bytes,
         method: &str,
+        retry: bool,
     ) -> Finished<'c> {
+        let hedge =
+            (self.dispatch == Dispatch::Hedged).then_some(HedgeSnapshot { started: 0, won: 0 });
         let mut tried: Vec<&UpstreamId> = Vec::with_capacity(ranking.len());
 
         let mut last_failure: Option<CallError> = None;
+        let mut wait = Duration::ZERO;
 
         for upstream in ranking {
             if tried.len() >= self.max_attempt {
@@ -241,7 +245,7 @@ impl Core {
             }
             if let Some(from) = tried.last() {
                 self.observer.record_failover(from);
-                tokio::time::sleep(self.retry_after).await;
+                tokio::time::sleep(wait).await;
             }
             tried.push(upstream.id());
 
@@ -262,15 +266,21 @@ impl Core {
                             upstream: upstream.id(),
                         }),
                         tried,
-                        hedge: None,
+                        hedge,
                     };
                 }
                 Err(failure) => {
-                    let retryable = failure.is_retryable();
-                    last_failure = Some(failure);
-                    if !retryable {
+                    let not_found = failure.is_method_not_found();
+                    let advances = not_found || (retry && failure.is_retryable());
+                    keep_failure(&mut last_failure, failure);
+                    if !advances {
                         break;
                     }
+                    wait = if not_found {
+                        Duration::ZERO
+                    } else {
+                        self.retry_after
+                    };
                 }
             }
         }
@@ -278,36 +288,7 @@ impl Core {
         Finished {
             result: Err(last_failure.map_or(Failure::NoUpstream, Failure::Call)),
             tried,
-            hedge: None,
-        }
-    }
-
-    async fn send_once<'c>(
-        &self,
-        ranking: &'c [Arc<Upstream>],
-        body: &Bytes,
-        method: &str,
-    ) -> Finished<'c> {
-        let no_hedge =
-            (self.dispatch == Dispatch::Hedged).then_some(HedgeSnapshot { started: 0, won: 0 });
-        let Some(upstream) = ranking.first() else {
-            return Finished {
-                result: Err(Failure::NoUpstream),
-                tried: Vec::new(),
-                hedge: no_hedge,
-            };
-        };
-        let result = try_once(self.observer.as_ref(), upstream, body, method, 1, false).await;
-
-        Finished {
-            result: result
-                .map(|reply| Answered {
-                    reply,
-                    upstream: upstream.id(),
-                })
-                .map_err(Failure::Call),
-            tried: vec![upstream.id()],
-            hedge: no_hedge,
+            hedge,
         }
     }
 
@@ -357,6 +338,12 @@ impl Core {
             tried: ranking[..raced.started].iter().map(|u| u.id()).collect(),
             hedge: Some(raced.hedge),
         }
+    }
+}
+
+fn keep_failure(kept: &mut Option<CallError>, failure: CallError) {
+    if !failure.is_method_not_found() || kept.as_ref().is_none_or(CallError::is_method_not_found) {
+        *kept = Some(failure);
     }
 }
 

@@ -1240,7 +1240,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Failover",
-      "description": "Failovers per second, by the upstream left behind after a retryable failure. Hedges are not counted.",
+      "description": "Failovers per second, by the upstream left behind after a retryable failure or a method-not-found error. Hedges are not counted.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

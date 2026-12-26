@@ -22,7 +22,7 @@ The ranking puts wrong or failed answers first, then security, cost, scale, and 
 |---|---|---|---|---|---|---|
 | 6 | Finality-aware cache | None. Dedup shares a call only while it is in flight. | Caches by finality, with a choice of storage drivers. | Repeated reads of finalized data cost an upstream call each time. Spec §3.3. | L | #46 |
 | 7 | Rate limits and budgets | None | Limits per auth strategy, project, network, and upstream, with auto-tuning on `429`. | Hedges and retries use up provider quota. | M | #45 |
-| 8 | Method-aware routing | Error `-32601` is not retryable, so it goes straight to the caller. | Tries other upstreams, and can skip an upstream for that method for 10 minutes. | One node without `debug_` or `trace_` methods fails a call that another node can serve. | S for failover, M for routing | #108, #23 (part) |
+| 8 | Method-aware routing | Error `-32601` moves the call to the next upstream (#108). Nothing remembers it, so the next call can go to the same upstream first. | Tries other upstreams, and can skip an upstream for that method for 10 minutes. | A node without `debug_` or `trace_` methods costs an extra round trip and one of the `max_attempt` attempts on each call. | M | #23 (part) |
 | 9 | Request deadline and per-method limits | One timeout per attempt, the same for all methods. | Nested timeouts, per method, that can adapt to observed latency. | With the default settings, a request without hedging can take about 9 seconds: three 3-second attempts. | S for a deadline, M for per-method limits | #110, #23 (part) |
 | 10 | Working readiness probe | `/healthz` exists, but no decider overrides `Decider::ready()`, so it always returns `200`. | Eight probe strategies, and `503` while draining. | A load balancer keeps sending traffic to a proxy whose upstreams are all down. | S, after #1 | #82 |
 
@@ -32,7 +32,7 @@ The ranking puts wrong or failed answers first, then security, cost, scale, and 
 |---|---|---|---|---|---|---|
 | 11 | `eth_getLogs` splitting | None | Splits by block range, and bisects when an upstream rejects the range. | Indexers hit provider range caps. | M | #50 |
 | 12 | WebSocket and `eth_subscribe` | HTTP only | Available, off by default. Clients share upstream subscriptions. | Live dapps and bots need it. Spec §5 puts it out of MVP scope. | L | none |
-| 13 | Hedged `eth_sendRawTransaction` | A write goes to one upstream with no retry, with hedging on or off. | Can hedge it. | One failing upstream loses the send. | S | #42 |
+| 13 | Hedged `eth_sendRawTransaction` | A write goes to one upstream at a time and moves on only after `-32601`, with hedging on or off. | Can hedge it. | One failing upstream loses the send. | S | #42 |
 | 14 | Error normalization | Passed through | The same codes across providers. | Callers must handle the error format of each provider. | M | #47 |
 | 15 | Integrity checks and consensus | None | Opt-in structural checks, and agreement across upstreams. | Protects against a node that returns wrong data. Bridges and oracles need it. Consensus multiplies upstream cost. | L | none |
 

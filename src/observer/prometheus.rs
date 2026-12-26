@@ -24,7 +24,7 @@ const HEDGE_WINS_NAME: &str = "rpc_hedge_wins_total";
 const HEDGE_WINS_HELP: &str =
     "Hedge calls that overtook this upstream and answered first, by the upstream hedged to";
 const FAILOVERS_NAME: &str = "rpc_failovers_total";
-const FAILOVERS_HELP: &str = "Times the ranking moved past this upstream after a retryable failure";
+const FAILOVERS_HELP: &str = "Times the ranking moved past this upstream after a retryable failure or a method-not-found error";
 const COALESCED_NAME: &str = "rpc_requests_coalesced_total";
 const COALESCED_HELP: &str = "Requests answered by another request's flight";
 const REQUESTS_NAME: &str = "rpc_requests_total";
@@ -566,7 +566,7 @@ rpc_hedge_wins_total{chain="main",upstream="zulu",to="alpha"} 0
         assert_eq!(encode(&families, HEDGE_WINS_NAME), EXPECTED_HEDGE_WINS);
     }
 
-    const EXPECTED_FAILOVERS: &str = r#"# HELP rpc_failovers_total Times the ranking moved past this upstream after a retryable failure
+    const EXPECTED_FAILOVERS: &str = r#"# HELP rpc_failovers_total Times the ranking moved past this upstream after a retryable failure or a method-not-found error
 # TYPE rpc_failovers_total counter
 rpc_failovers_total{chain="main",upstream="alpha"} 2
 rpc_failovers_total{chain="main",upstream="zulu"} 0

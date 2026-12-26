@@ -309,6 +309,25 @@ async fn a_failover_is_one_request_of_two_attempts() {
 }
 
 #[tokio::test]
+async fn a_missing_method_counts_as_a_failover_and_a_caller_fault() {
+    let lacking = mock_rpc_server::rpc_erroring(-32601, "method not found").await;
+    let live = mock_rpc_server::ok("0x1").await;
+    let (ids, observer) = observer(&["lacking", "live"]);
+    let addr = spawn_app_with_observer(
+        settings(vec![rpc("lacking", lacking.uri()), rpc("live", live.uri())]),
+        observer.clone(),
+    )
+    .await;
+
+    assert_eq!(post(&addr).await.status(), 200);
+
+    assert_eq!(failovers(&observer), [("lacking", 1), ("live", 0)]);
+    assert_eq!(observer.snapshot(&ids[0]).unwrap().rpc_caller_fault, 1);
+    let requests = block_number_requests(&observer);
+    assert_eq!((requests.answered, requests.attempts_total), (1, 2));
+}
+
+#[tokio::test]
 async fn an_exhausted_chain_is_a_failed_request() {
     let (_, observer) = observer(&["dead"]);
     let addr =

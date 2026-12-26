@@ -224,11 +224,11 @@ mod tests {
         }
     }
 
-    fn record_caller_faults(observer: &MetricsObserver, label: &str, n: u64) {
+    fn record_caller_faults(observer: &MetricsObserver, label: &str, n: u64, code: i64) {
         let id = UpstreamId::new(label);
         let fault = CallError::RpcError {
             http_status: StatusCode::OK,
-            code: -32602,
+            code,
             retryable: false,
             body: Bytes::new(),
         };
@@ -273,11 +273,23 @@ mod tests {
     fn a_caller_fault_upstream_keeps_the_head_over_one_returning_500s() {
         let (mut refresher, decider, observer) = harness(&["failing", "blamed"]);
         record(&observer, "failing", 20, 20);
-        record_caller_faults(&observer, "blamed", 40);
+        record_caller_faults(&observer, "blamed", 40, -32602);
 
         refresher.refresh();
 
         assert_eq!(order(&decider), ["blamed", "failing"]);
+    }
+
+    #[test]
+    fn method_not_found_answers_do_not_dilute_errors() {
+        let (mut refresher, decider, observer) = harness(&["lacking", "healthier"]);
+        record(&observer, "lacking", 20, 20);
+        record_caller_faults(&observer, "lacking", 400, -32601);
+        record(&observer, "healthier", 30, 10);
+
+        refresher.refresh();
+
+        assert_eq!(order(&decider), ["healthier", "lacking"]);
     }
 
     #[test]

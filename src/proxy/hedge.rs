@@ -5,7 +5,7 @@ use tracing::debug;
 
 use crate::{
     observer::snapshot::HedgeSnapshot,
-    proxy::Failure,
+    proxy::{Failure, keep_failure},
     upstream::{Upstream, call::CallError},
 };
 
@@ -86,11 +86,11 @@ where
                         hedge,
                     };
                 }
-                Err(failure) if !failure.is_retryable() => {
+                Err(failure) if !failure.is_retryable() && !failure.is_method_not_found() => {
                     final_failure.get_or_insert(failure);
                 }
                 Err(failure) => {
-                    last_failure = Some(failure);
+                    keep_failure(&mut last_failure, failure);
                     if more {
                         let from = ranking[index].as_ref();
                         inflight.push(launch(&mut call, next, Cause::Failover { from }));
@@ -132,6 +132,7 @@ mod tests {
         Succeeds,
         Fails,
         Final,
+        NotFound,
     }
 
     struct Fake {
@@ -155,6 +156,12 @@ mod tests {
                 Verdict::Final => Err(CallError::RpcError {
                     http_status: StatusCode::OK,
                     code: 3,
+                    retryable: false,
+                    body: Bytes::new(),
+                }),
+                Verdict::NotFound => Err(CallError::RpcError {
+                    http_status: StatusCode::OK,
+                    code: -32601,
                     retryable: false,
                     body: Bytes::new(),
                 }),
@@ -394,6 +401,78 @@ mod tests {
             ),
             "the caller gets the upstream's own answer, not the timeout that came after it"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_missing_method_pulls_the_next_upstream_in_early() {
+        let (ranking, fakes) = ranking(&[(5, Verdict::NotFound), (10, Verdict::Succeeds)], 50);
+        let started = Instant::now();
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert_eq!(answer(&out), Ok("second"));
+        assert_eq!(started.elapsed(), Duration::from_millis(15));
+        assert_eq!(out.hedge.started, 0, "a failover, not a hedge");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hedge_without_the_method_still_starts_the_next_upstream() {
+        let (ranking, fakes) = ranking(
+            &[
+                (500, Verdict::Succeeds),
+                (10, Verdict::NotFound),
+                (10, Verdict::Succeeds),
+            ],
+            50,
+        );
+        let started = Instant::now();
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert_eq!(answer(&out), Ok("third"));
+        assert_eq!(started.elapsed(), Duration::from_millis(70));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_missing_method_never_hides_another_failure() {
+        for (lanes, expected) in [
+            ([Verdict::NotFound, Verdict::NotFound], Some(-32601)),
+            ([Verdict::NotFound, Verdict::Fails], None),
+            ([Verdict::Fails, Verdict::NotFound], None),
+            ([Verdict::NotFound, Verdict::Final], Some(3)),
+        ] {
+            let (ranking, fakes) = ranking(&lanes.map(|verdict| (5, verdict)), 50);
+
+            let out = run(&ranking, &fakes, 3).await;
+
+            let code = match out.result {
+                Err(Failure::Call(CallError::RpcError { code, .. })) => Some(code),
+                Err(Failure::Call(CallError::Unreachable { .. })) => None,
+                _ => panic!("every upstream failed"),
+            };
+            assert_eq!(code, expected);
+            assert_eq!(out.started, 2);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_missing_method_after_a_final_error_starts_no_new_call() {
+        let (ranking, fakes) = ranking(
+            &[
+                (200, Verdict::NotFound),
+                (10, Verdict::Final),
+                (10, Verdict::Succeeds),
+            ],
+            50,
+        );
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert!(matches!(
+            out.result,
+            Err(Failure::Call(CallError::RpcError { code: 3, .. }))
+        ));
+        assert_eq!(fakes[2].entered.get(), 0);
     }
 
     #[tokio::test(start_paused = true)]

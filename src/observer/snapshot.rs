@@ -40,11 +40,13 @@ pub struct UpstreamStats {
 
     pub retryable_failures: AtomicU64,
     pub cancelled_hedges: AtomicU64,
+    pub methods_not_found: AtomicU64,
 
     pub buckets: [AtomicU64; BUCKET_BOUNDS_MICROS.len()],
     pub duration_micros_total: AtomicU64,
     pub retryable_failures_micros_total: AtomicU64,
     pub cancelled_hedges_micros_total: AtomicU64,
+    pub methods_not_found_micros_total: AtomicU64,
 }
 
 impl UpstreamStats {
@@ -59,6 +61,7 @@ impl UpstreamStats {
             abandoned: self.abandoned.load(Ordering::Relaxed),
             retryable_failures: self.retryable_failures.load(Ordering::Relaxed),
             cancelled_hedges: self.cancelled_hedges.load(Ordering::Relaxed),
+            methods_not_found: self.methods_not_found.load(Ordering::Relaxed),
             buckets: self
                 .buckets
                 .each_ref()
@@ -69,6 +72,9 @@ impl UpstreamStats {
                 .load(Ordering::Relaxed),
             cancelled_hedges_micros_total: self
                 .cancelled_hedges_micros_total
+                .load(Ordering::Relaxed),
+            methods_not_found_micros_total: self
+                .methods_not_found_micros_total
                 .load(Ordering::Relaxed),
         }
     }
@@ -85,11 +91,13 @@ pub struct Snapshot {
     pub abandoned: u64,
     pub retryable_failures: u64,
     pub cancelled_hedges: u64,
+    pub methods_not_found: u64,
 
     pub buckets: [u64; BUCKET_BOUNDS_MICROS.len()],
     pub duration_micros_total: u64,
     pub retryable_failures_micros_total: u64,
     pub cancelled_hedges_micros_total: u64,
+    pub methods_not_found_micros_total: u64,
 }
 
 /// Hedges between one ordered pair of upstreams.
@@ -167,9 +175,11 @@ pub struct Diff {
     abandoned: u64,
     retryable_failures: u64,
     cancelled_hedges: u64,
+    methods_not_found: u64,
     duration_micros: u64,
     retryable_failures_micros: u64,
     cancelled_hedges_micros: u64,
+    methods_not_found_micros: u64,
 }
 
 impl Diff {
@@ -177,7 +187,7 @@ impl Diff {
         self.error_status + self.read_failed + self.unreachable + self.rpc_error
     }
     pub fn success(&self) -> u64 {
-        self.success + self.rpc_caller_fault
+        (self.success + self.rpc_caller_fault).saturating_sub(self.methods_not_found)
     }
     pub fn answered(&self) -> u64 {
         self.error() + self.success()
@@ -193,7 +203,7 @@ impl Diff {
             self.error() as f64 / answered as f64
         }
     }
-    /// The mean time of every call, with each retryable failure's own time left out, plus
+    /// The mean time of every counted call, with each retryable failure's own time left out, plus
     /// `penalty` times the share of answered calls that failed retryably. An abandoned call
     /// has no outcome, so it counts toward the mean but not toward the failure share.
     pub fn latency_score(&self, penalty: Duration) -> Option<Duration> {
@@ -204,7 +214,8 @@ impl Diff {
         let measured_micros = self
             .duration_micros
             .saturating_sub(self.retryable_failures_micros)
-            .saturating_sub(self.cancelled_hedges_micros);
+            .saturating_sub(self.cancelled_hedges_micros)
+            .saturating_sub(self.methods_not_found_micros);
         let retryable_failures_cost_micros = self
             .retryable_failures
             .saturating_mul(penalty.as_micros() as u64)
@@ -229,9 +240,11 @@ impl Snapshot {
             abandoned: d(|diff| diff.abandoned),
             retryable_failures: d(|diff| diff.retryable_failures),
             cancelled_hedges: d(|diff| diff.cancelled_hedges),
+            methods_not_found: d(|diff| diff.methods_not_found),
             duration_micros: d(|diff| diff.duration_micros_total),
             retryable_failures_micros: d(|diff| diff.retryable_failures_micros_total),
             cancelled_hedges_micros: d(|diff| diff.cancelled_hedges_micros_total),
+            methods_not_found_micros: d(|diff| diff.methods_not_found_micros_total),
         }
     }
 }
@@ -274,6 +287,15 @@ mod tests {
             self.0.cancelled_hedges += n;
             self.0.duration_micros_total += micros;
             self.0.cancelled_hedges_micros_total += micros;
+            self
+        }
+
+        fn methods_not_found(mut self, n: u64, each: Duration) -> Self {
+            let micros = n * each.as_micros() as u64;
+            self.0.rpc_caller_fault += n;
+            self.0.methods_not_found += n;
+            self.0.duration_micros_total += micros;
+            self.0.methods_not_found_micros_total += micros;
             self
         }
 
@@ -384,6 +406,29 @@ mod tests {
 
         assert_eq!(window.latency_score(PENALTY), Some(ms(400)));
         assert_eq!(window.calls(), 10);
+    }
+
+    #[test]
+    fn method_not_found_answers_change_no_score() {
+        let mixed = || {
+            Calls::default()
+                .ok(30, ms(400))
+                .retryable_failures(10, ms(5))
+        };
+        let plain = mixed().window();
+        let window = mixed().methods_not_found(60, ms(1)).window();
+
+        assert_eq!(window.error_rate(), 0.25);
+        assert_eq!(window.calls(), 40);
+        assert_eq!(window.latency_score(PENALTY), plain.latency_score(PENALTY));
+    }
+
+    #[test]
+    fn a_window_of_method_not_found_answers_has_no_score() {
+        let window = Calls::default().methods_not_found(20, ms(1)).window();
+
+        assert_eq!(window.latency_score(PENALTY), None);
+        assert_eq!(window.error_rate(), 0.0);
     }
 
     #[test]

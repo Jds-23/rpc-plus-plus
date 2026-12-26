@@ -3,6 +3,8 @@ use std::time::Duration;
 use axum::body::Bytes;
 use reqwest::StatusCode;
 
+use crate::jsonrpc::METHOD_NOT_FOUND;
+
 pub struct CallResult {
     pub duration: Duration,
     pub result: Result<CallOutcome, CallError>,
@@ -77,6 +79,16 @@ impl CallError {
             }
             CallError::RpcError { retryable, .. } => *retryable,
         }
+    }
+
+    pub fn is_method_not_found(&self) -> bool {
+        matches!(
+            self,
+            CallError::RpcError {
+                code: METHOD_NOT_FOUND,
+                ..
+            }
+        )
     }
 }
 
