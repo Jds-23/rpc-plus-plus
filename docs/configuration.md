@@ -12,6 +12,7 @@ application:
   host: 127.0.0.1
   proxy:                      # default for every chain
     max_attempt: 3
+    max_null_retries: 1
     retry_after_in_millis: 0
     rpc_timeout_in_millis: 3000
     max_response_bytes: 10485760
@@ -58,7 +59,16 @@ chains:                       # required, at least one
 
 `max_attempt` is the largest number of upstream calls that one request can make.
 
-`retry_after_in_millis` is the wait before the proxy retries a read on the next upstream, in milliseconds. The default is `0`, which retries at once. The next upstream is a different provider, so a wait rarely helps it answer. The proxy does not wait after a `-32601` (method not found) error, or when hedging is on.
+`max_null_retries` is the number of extra upstream calls that the proxy can start after an upstream answers `"result": null`. It applies only to `eth_getTransactionReceipt`, `eth_getTransactionByHash`, `eth_getBlockByHash`, and `eth_getBlockByNumber`, where `null` can mean that the node does not have the data yet. For any other method, the proxy returns `null` at once. The default is `1`. `0` turns the check off.
+
+- The first result that is not `null` goes to the caller. If there is none, the caller gets the first `null`, even when another upstream failed.
+- After the first `null`, every new call uses one of these extra calls, whether a `null`, a failure, or the hedge timer starts it. `max_attempt` still limits the total.
+- The proxy does not wait `retry_after_in_millis` after a `null`.
+- With hedging on, a `null` does not end the race. The proxy waits for the calls that are already running.
+
+A `null` for a pending transaction now costs one extra upstream call, and the caller waits for that second answer. If the second upstream is slow, the wait can last up to `rpc_timeout_in_millis`.
+
+`retry_after_in_millis` is the wait before the proxy retries a read on the next upstream, in milliseconds. The default is `0`, which retries at once. The next upstream is a different provider, so a wait rarely helps it answer. The proxy does not wait after a `-32601` (method not found) error, after a `null` that `max_null_retries` covers, or when hedging is on.
 
 `rpc_timeout_in_millis` is how long the proxy waits for one upstream call, in milliseconds. The value must be at least 1. The `LEAST_LATENCY` decider also scores a failed call as this long.
 
@@ -66,7 +76,7 @@ chains:                       # required, at least one
 
 ### `hedge`
 
-When `enabled` is `true`, the proxy sends a read to the next upstream in the ranking after the current upstream has gone `after_in_millis` without an answer. The proxy returns the first answer. The proxy never hedges writes. With hedging on or off, a write goes to one upstream at a time, and it moves to the next upstream only after a `-32601` (method not found) error, because that upstream never ran it. After any other failure, the proxy does not retry the write. The proxy treats a method that it does not recognize, such as a `debug_` or `trace_` method, as a write.
+When `enabled` is `true`, the proxy sends a read to the next upstream in the ranking after the current upstream has gone `after_in_millis` without an answer. The proxy returns the first answer, except for a `null` that `max_null_retries` covers. The proxy never hedges writes. With hedging on or off, a write goes to one upstream at a time, and it moves to the next upstream only after a `-32601` (method not found) error, because that upstream never ran it. After any other failure, the proxy does not retry the write. The proxy treats a method that it does not recognize, such as a `debug_` or `trace_` method, as a write.
 
 `after_in_millis` must be at least 1. `chains.<name>.upstreams[].hedge_after_in_millis` overrides it for one upstream and must also be at least 1. Design: [v0.3-HEDGING.md](design/v0.3-HEDGING.md).
 
@@ -102,7 +112,7 @@ A chain name can contain only ASCII letters, digits, `-`, `_`, and `.`. The prox
 
 `decider` is optional. It replaces the top-level `decider` for this chain.
 
-`proxy` is optional. Each field that it sets replaces the same field of `application.proxy`, and each field that it leaves out keeps the `application.proxy` value. The fields are `max_attempt`, `retry_after_in_millis`, `rpc_timeout_in_millis`, `max_response_bytes`, `hedge.enabled`, `hedge.after_in_millis`, and `dedup.enabled`. For example, a chain that sets only `hedge.enabled: true` keeps the default `hedge.after_in_millis`.
+`proxy` is optional. Each field that it sets replaces the same field of `application.proxy`, and each field that it leaves out keeps the `application.proxy` value. The fields are `max_attempt`, `max_null_retries`, `retry_after_in_millis`, `rpc_timeout_in_millis`, `max_response_bytes`, `hedge.enabled`, `hedge.after_in_millis`, and `dedup.enabled`. For example, a chain that sets only `hedge.enabled: true` keeps the default `hedge.after_in_millis`.
 
 The proxy rejects these `chains` settings at startup:
 

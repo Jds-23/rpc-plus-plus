@@ -24,6 +24,7 @@ pub struct DedupSettings {
 #[derive(serde::Deserialize, Clone)]
 pub struct ProxySettings {
     pub max_attempt: u64,
+    pub max_null_retries: u64,
     pub retry_after_in_millis: u64,
     pub rpc_timeout_in_millis: u64,
     pub max_response_bytes: u64,
@@ -82,6 +83,7 @@ struct RawChain {
 #[derive(serde::Deserialize, Default)]
 struct ProxyOverrides {
     max_attempt: Option<u64>,
+    max_null_retries: Option<u64>,
     retry_after_in_millis: Option<u64>,
     rpc_timeout_in_millis: Option<u64>,
     max_response_bytes: Option<u64>,
@@ -118,6 +120,7 @@ impl ProxyOverrides {
     fn over(self, default: &ProxySettings) -> ProxySettings {
         ProxySettings {
             max_attempt: self.max_attempt.unwrap_or(default.max_attempt),
+            max_null_retries: self.max_null_retries.unwrap_or(default.max_null_retries),
             retry_after_in_millis: self
                 .retry_after_in_millis
                 .unwrap_or(default.retry_after_in_millis),
@@ -241,6 +244,7 @@ where
     let config = Config::builder()
         .set_default("application.host", "127.0.0.1")?
         .set_default("application.proxy.max_attempt", 3)?
+        .set_default("application.proxy.max_null_retries", 1)?
         .set_default("application.proxy.retry_after_in_millis", 0)?
         .set_default("application.proxy.rpc_timeout_in_millis", 3000)?
         .set_default("application.proxy.max_response_bytes", 10 * 1024 * 1024)?
@@ -621,6 +625,7 @@ application:
 
         assert_eq!(settings.application.host, "127.0.0.1");
         assert_eq!(settings.application.proxy.max_attempt, 3);
+        assert_eq!(settings.application.proxy.max_null_retries, 1);
         assert_eq!(settings.application.proxy.rpc_timeout_in_millis, 3000);
         assert_eq!(
             settings.application.proxy.max_response_bytes,
@@ -1084,6 +1089,7 @@ application:
   port: 8080
   proxy:
     max_attempt: 4
+    max_null_retries: 2
     hedge:
       after_in_millis: 300
 chains:
@@ -1099,6 +1105,7 @@ chains:
     decider: LEAST_LATENCY
     proxy:
       max_attempt: 2
+      max_null_retries: 0
       hedge:
         enabled: true
       dedup:
@@ -1146,6 +1153,7 @@ chains:
         let ethereum = chain(&settings, "ethereum");
         assert_eq!(ethereum.decider, DeciderKind::RoundRobin);
         assert_eq!(ethereum.proxy.max_attempt, 4);
+        assert_eq!(ethereum.proxy.max_null_retries, 2);
         assert_eq!(ethereum.proxy.hedge.after_in_millis, 300);
         assert!(!ethereum.proxy.hedge.enabled);
         assert!(!ethereum.proxy.dedup.enabled);
@@ -1159,6 +1167,7 @@ chains:
         let unichain = chain(&settings, "unichain-sepolia");
         assert_eq!(unichain.decider, DeciderKind::LeastLatency);
         assert_eq!(unichain.proxy.max_attempt, 2);
+        assert_eq!(unichain.proxy.max_null_retries, 0);
         assert!(unichain.proxy.hedge.enabled);
         assert_eq!(unichain.proxy.hedge.after_in_millis, 300);
         assert!(unichain.proxy.dedup.enabled);

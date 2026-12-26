@@ -258,6 +258,7 @@ mod tests {
     fn proxy(after_in_millis: u64) -> ProxySettings {
         ProxySettings {
             max_attempt: 3,
+            max_null_retries: 1,
             retry_after_in_millis: 1000,
             rpc_timeout_in_millis: 3000,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,

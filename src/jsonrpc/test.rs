@@ -389,3 +389,32 @@ fn a_body_that_is_not_an_object_gets_no_reply() {
         );
     }
 }
+
+#[test]
+fn a_null_top_level_result_is_a_null_result() {
+    for body in [
+        r#"{"jsonrpc":"2.0","id":1,"result":null}"#,
+        r#"{"result":null,"id":"result","jsonrpc":"2.0"}"#,
+        "{\"id\":1,\"result\" :\r\n\tnull }",
+        r#"{"id":1,"result":null,"error":null}"#,
+        r#"{"extra":{"result":"0x1"},"id":1,"result":null}"#,
+    ] {
+        assert!(is_null_result(&Bytes::from(body)), "{body}");
+    }
+}
+
+#[test]
+fn anything_but_a_null_top_level_result_is_not_a_null_result() {
+    for body in [
+        r#"{"jsonrpc":"2.0","id":null}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":"null"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"to":null}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"result":null}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"extra":{"result":null}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":[]}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":null"#,
+        "[]",
+    ] {
+        assert!(!is_null_result(&Bytes::from(body)), "{body}");
+    }
+}

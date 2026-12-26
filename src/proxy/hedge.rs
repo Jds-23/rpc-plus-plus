@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use tokio::time::Instant;
 use tracing::debug;
 
 use crate::{
@@ -19,6 +20,7 @@ pub(super) enum Cause<'a> {
     First,
     Hedge { overtaken: &'a Upstream },
     Failover { from: &'a Upstream },
+    NullResult,
 }
 
 pub(super) struct Won<'a, T> {
@@ -36,6 +38,8 @@ pub(super) struct Raced<'a, T> {
 pub(super) async fn race<'a, T, F, Fut>(
     ranking: &'a [Arc<Upstream>],
     max_attempt: usize,
+    mut null_retries: u64,
+    is_null: impl Fn(&T) -> bool,
     mut call: F,
 ) -> Raced<'a, T>
 where
@@ -50,7 +54,9 @@ where
 
     let mut inflight = FuturesUnordered::new();
     let mut next = 0;
+    let mut last_start = Instant::now();
     let mut hedge = HedgeSnapshot { started: 0, won: 0 };
+    let mut held_null = None;
     let mut last_failure = None;
     let mut final_failure = None;
 
@@ -59,58 +65,71 @@ where
         next = 1;
     }
 
-    loop {
-        let more = next < limit && final_failure.is_none();
+    let result = loop {
+        let more =
+            next < limit && final_failure.is_none() && (held_null.is_none() || null_retries > 0);
         if inflight.is_empty() && !more {
             let failure = final_failure.or(last_failure);
-            return Raced {
-                result: Err(failure.map_or(Failure::NoUpstream, Failure::Call)),
-                started: next,
-                hedge,
-            };
+            break held_null.ok_or_else(|| failure.map_or(Failure::NoUpstream, Failure::Call));
         }
         let hedge_after = ranking[next - 1].hedge_after();
 
-        tokio::select! {
+        let cause = tokio::select! {
             biased;
             Some((index, cause, result)) = inflight.next() => match result {
                 Ok(answer) => {
-                    hedge.won = u64::from(matches!(cause, Cause::Hedge { .. }));
-                    return Raced {
-                        result: Ok(Won {
-                            index,
-                            cause,
-                            answer,
-                        }),
-                        started: next,
-                        hedge,
+                    let null = is_null(&answer);
+                    let won = Won {
+                        index,
+                        cause,
+                        answer,
                     };
+                    if !null {
+                        break Ok(won);
+                    }
+                    held_null.get_or_insert(won);
+                    (inflight.is_empty() && null_retries > 0).then_some(Cause::NullResult)
                 }
                 Err(failure) if !failure.is_retryable() && !failure.is_method_not_found() => {
                     final_failure.get_or_insert(failure);
+                    None
                 }
                 Err(failure) => {
                     keep_failure(&mut last_failure, failure);
-                    if more {
-                        let from = ranking[index].as_ref();
-                        inflight.push(launch(&mut call, next, Cause::Failover { from }));
-                        next += 1;
-                    }
+                    Some(Cause::Failover { from: ranking[index].as_ref() })
                 }
             },
-            _ = tokio::time::sleep(hedge_after), if more => {
+            _ = tokio::time::sleep_until(last_start + hedge_after), if more => {
                 debug!(
                     event = "hedge_started",
                     attempt = next + 1,
                     upstream = %ranking[next].id(),
                     after_ms = hedge_after.as_millis() as u64,
                 );
-                let overtaken = ranking[next - 1].as_ref();
-                inflight.push(launch(&mut call, next, Cause::Hedge { overtaken }));
-                next += 1;
                 hedge.started += 1;
+                Some(Cause::Hedge { overtaken: ranking[next - 1].as_ref() })
             }
+        };
+
+        if let Some(cause) = cause.filter(|_| more) {
+            null_retries -= u64::from(held_null.is_some());
+            inflight.push(launch(&mut call, next, cause));
+            next += 1;
+            last_start = Instant::now();
         }
+    };
+
+    hedge.won = u64::from(matches!(
+        result,
+        Ok(Won {
+            cause: Cause::Hedge { .. },
+            ..
+        })
+    ));
+    Raced {
+        result,
+        started: next,
+        hedge,
     }
 }
 
@@ -123,7 +142,6 @@ mod tests {
 
     use axum::body::Bytes;
     use reqwest::{Client, StatusCode};
-    use tokio::time::Instant;
 
     use super::*;
 
@@ -133,6 +151,7 @@ mod tests {
         Fails,
         Final,
         NotFound,
+        Null,
     }
 
     struct Fake {
@@ -149,7 +168,7 @@ mod tests {
             tokio::time::sleep(self.latency).await;
             self.finished.set(self.finished.get() + 1);
             match self.verdict {
-                Verdict::Succeeds => Ok(self.name),
+                Verdict::Succeeds | Verdict::Null => Ok(self.name),
                 Verdict::Fails => Err(CallError::Unreachable {
                     error: self.name.to_string(),
                 }),
@@ -200,12 +219,26 @@ mod tests {
         fakes: &[Fake],
         max_attempt: usize,
     ) -> Raced<'a, &'static str> {
-        race(ranking, max_attempt, |upstream, _| {
-            let fake = fakes
-                .iter()
-                .find(|fake| fake.name == upstream.id().as_str());
-            fake.expect("every upstream has a fake").call()
-        })
+        run_with_null_retries(ranking, fakes, max_attempt, 1).await
+    }
+
+    async fn run_with_null_retries<'a>(
+        ranking: &'a [Arc<Upstream>],
+        fakes: &[Fake],
+        max_attempt: usize,
+        null_retries: u64,
+    ) -> Raced<'a, &'static str> {
+        let fake = |name: &str| {
+            let fake = fakes.iter().find(|fake| fake.name == name);
+            fake.expect("every upstream has a fake")
+        };
+        race(
+            ranking,
+            max_attempt,
+            null_retries,
+            |answer: &&'static str| matches!(fake(answer).verdict, Verdict::Null),
+            |upstream, _| fake(upstream.id().as_str()).call(),
+        )
         .await
     }
 
@@ -262,17 +295,24 @@ mod tests {
 
         let causes = RefCell::new(Vec::new());
 
-        let out = race(&ranking, 3, |upstream, start| {
-            causes.borrow_mut().push(match start.cause {
-                Cause::First => "first".to_string(),
-                Cause::Hedge { overtaken } => format!("hedge from {}", overtaken.id()),
-                Cause::Failover { from } => format!("failover from {}", from.id()),
-            });
-            let fake = fakes
-                .iter()
-                .find(|fake| fake.name == upstream.id().as_str());
-            fake.expect("every upstream has a fake").call()
-        })
+        let out = race(
+            &ranking,
+            3,
+            1,
+            |_| false,
+            |upstream, start| {
+                causes.borrow_mut().push(match start.cause {
+                    Cause::First => "first".to_string(),
+                    Cause::Hedge { overtaken } => format!("hedge from {}", overtaken.id()),
+                    Cause::Failover { from } => format!("failover from {}", from.id()),
+                    Cause::NullResult => "null result".to_string(),
+                });
+                let fake = fakes
+                    .iter()
+                    .find(|fake| fake.name == upstream.id().as_str());
+                fake.expect("every upstream has a fake").call()
+            },
+        )
         .await;
 
         assert_eq!(answer(&out), Ok("second"), "the retry answered");
@@ -473,6 +513,167 @@ mod tests {
             Err(Failure::Call(CallError::RpcError { code: 3, .. }))
         ));
         assert_eq!(fakes[2].entered.get(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_null_starts_the_next_upstream_at_once() {
+        let (ranking, fakes) = ranking(&[(5, Verdict::Null), (10, Verdict::Succeeds)], 50);
+        let started = Instant::now();
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert_eq!(answer(&out), Ok("second"));
+        assert_eq!(started.elapsed(), Duration::from_millis(15));
+        assert_eq!(out.hedge.started, 0, "a null is not a hedge");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_null_waits_for_the_running_call_and_starts_none() {
+        let (ranking, fakes) = ranking(
+            &[
+                (90, Verdict::Succeeds),
+                (10, Verdict::Null),
+                (10, Verdict::Succeeds),
+            ],
+            50,
+        );
+        let started = Instant::now();
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert_eq!(answer(&out), Ok("first"));
+        assert_eq!(started.elapsed(), Duration::from_millis(90));
+        assert_eq!(out.started, 2);
+        assert_eq!(out.hedge.won, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_null_does_not_restart_the_hedge_timer() {
+        let (ranking, fakes) = ranking(
+            &[
+                (60, Verdict::Null),
+                (500, Verdict::Succeeds),
+                (10, Verdict::Succeeds),
+            ],
+            50,
+        );
+        let started = Instant::now();
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert_eq!(answer(&out), Ok("third"));
+        assert_eq!(
+            started.elapsed(),
+            Duration::from_millis(110),
+            "50ms after the second call started, plus a 10ms call"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_hedge_timer_spends_the_null_budget() {
+        for (null_retries, expected_started) in [(1, 2), (2, 3)] {
+            let (ranking, fakes) = ranking(
+                &[
+                    (5, Verdict::Null),
+                    (500, Verdict::Null),
+                    (500, Verdict::Null),
+                ],
+                50,
+            );
+
+            let out = run_with_null_retries(&ranking, &fakes, 3, null_retries).await;
+
+            assert_eq!(answer(&out), Ok("first"), "the first null is kept");
+            assert_eq!(out.started, expected_started);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn starts_before_the_first_null_leave_the_budget_whole() {
+        let (ranking, fakes) = ranking(
+            &[
+                (5, Verdict::Fails),
+                (5, Verdict::Null),
+                (5, Verdict::Succeeds),
+            ],
+            50,
+        );
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert_eq!(answer(&out), Ok("third"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_after_a_null_spends_the_null_budget() {
+        for (null_retries, expected) in [(1, "first"), (2, "third")] {
+            let (ranking, fakes) = ranking(
+                &[
+                    (5, Verdict::Null),
+                    (5, Verdict::Fails),
+                    (5, Verdict::Succeeds),
+                ],
+                50,
+            );
+
+            let out = run_with_null_retries(&ranking, &fakes, 3, null_retries).await;
+
+            assert_eq!(answer(&out), Ok(expected));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_null_beats_every_failure() {
+        for failure in [Verdict::Fails, Verdict::Final, Verdict::NotFound] {
+            for lanes in [
+                [(5, Verdict::Null), (5, failure)],
+                [(90, Verdict::Null), (10, failure)],
+                [(90, failure), (10, Verdict::Null)],
+            ] {
+                let (ranking, fakes) = ranking(&lanes, 50);
+
+                let out = run(&ranking, &fakes, 3).await;
+
+                let null = lanes
+                    .iter()
+                    .position(|(_, verdict)| matches!(verdict, Verdict::Null))
+                    .expect("one lane is null");
+                assert_eq!(answer(&out), Ok(NAMES[null]));
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_null_after_a_final_error_starts_no_new_call() {
+        let (ranking, fakes) = ranking(
+            &[
+                (90, Verdict::Null),
+                (10, Verdict::Final),
+                (10, Verdict::Succeeds),
+            ],
+            50,
+        );
+
+        let out = run(&ranking, &fakes, 3).await;
+
+        assert_eq!(answer(&out), Ok("first"));
+        assert_eq!(fakes[2].entered.get(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hedge_wins_only_when_its_own_reply_is_returned() {
+        for (lanes, expected, won) in [
+            ([(90, Verdict::Fails), (10, Verdict::Null)], "second", 1),
+            ([(60, Verdict::Null), (20, Verdict::Null)], "first", 0),
+        ] {
+            let (ranking, fakes) = ranking(&lanes, 50);
+
+            let out = run(&ranking, &fakes, 3).await;
+
+            assert_eq!(answer(&out), Ok(expected));
+            assert_eq!(out.hedge.started, 1);
+            assert_eq!(out.hedge.won, won);
+        }
     }
 
     #[tokio::test(start_paused = true)]

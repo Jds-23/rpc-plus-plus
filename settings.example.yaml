@@ -10,6 +10,8 @@ application:
   host: 0.0.0.0
   proxy:
     max_attempt: 3
+    # Extra upstream calls after a null receipt, transaction, or block. 0 turns this off.
+    max_null_retries: 1
     retry_after_in_millis: 0
     rpc_timeout_in_millis: 3000
     # Off by default. When on, a second upstream is raced once the first has not

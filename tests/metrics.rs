@@ -91,6 +91,37 @@ async fn a_failover_counts_only_on_its_own_chain() {
 }
 
 #[tokio::test]
+async fn a_null_retry_counts_as_an_attempt_but_not_as_a_failover_or_a_hedge() {
+    for hedge in [false, true] {
+        let lagging = mock_rpc_server::ok(serde_json::Value::Null).await;
+        let live = mock_rpc_server::ok("0x1").await;
+        let mut settings = test_settings(vec![rpc("one", lagging.uri()), rpc("two", live.uri())]);
+        settings.application.proxy.hedge.enabled = hedge;
+        settings.application.proxy.hedge.after_in_millis = 5000;
+        let addr = spawn_app(settings).await;
+        let client = reqwest::Client::new();
+
+        client
+            .post(format!("{addr}/rpc/test"))
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_getTransactionReceipt","params":["0xaa"]}))
+            .send()
+            .await
+            .unwrap();
+
+        assert_has_lines(
+            &metrics(&client, &addr).await,
+            &[
+                r#"rpc_attempts_total{chain="test",outcome="success",upstream="one"} 1"#,
+                r#"rpc_attempts_total{chain="test",outcome="success",upstream="two"} 1"#,
+                r#"rpc_failovers_total{chain="test",upstream="one"} 0"#,
+                r#"rpc_hedges_total{chain="test",upstream="one",to="two"} 0"#,
+                r#"rpc_request_attempts_sum{chain="test",method="eth_getTransactionReceipt"} 2"#,
+            ],
+        );
+    }
+}
+
+#[tokio::test]
 async fn one_upstream_label_on_two_chains_is_two_series() {
     let a = mock_rpc_server::on_chain(1, "0x1").await;
     let b = mock_rpc_server::on_chain(2, "0x2").await;
