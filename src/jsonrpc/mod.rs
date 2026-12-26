@@ -36,6 +36,9 @@ pub(crate) fn shape(body: &Bytes) -> Shape {
 static ERROR_KEY: LazyLock<memmem::Finder<'static>> =
     LazyLock::new(|| memmem::Finder::new(br#""error""#));
 
+static RESULT_KEY: LazyLock<memmem::Finder<'static>> =
+    LazyLock::new(|| memmem::Finder::new(br#""result""#));
+
 static REVERTED: LazyLock<memmem::Finder<'static>> =
     LazyLock::new(|| memmem::Finder::new(b"execution reverted"));
 
@@ -78,6 +81,27 @@ fn is_retryable(code: i64, message: &[u8]) -> bool {
         GETH_SERVER_ERROR => REVERTED.find(message).is_none(),
         _ => false,
     }
+}
+
+#[derive(serde::Deserialize)]
+struct ResultEnvelope<'a> {
+    #[serde(borrow, default, deserialize_with = "present")]
+    result: Option<&'a RawValue>,
+}
+
+pub(crate) fn is_null_result(body: &Bytes) -> bool {
+    RESULT_KEY
+        .find_iter(body)
+        .any(|at| starts_null_value(&body[at + RESULT_KEY.needle().len()..]))
+        && serde_json::from_slice::<ResultEnvelope>(body)
+            .is_ok_and(|envelope| envelope.result.is_some_and(|result| result.get() == "null"))
+}
+
+fn starts_null_value(after_key: &[u8]) -> bool {
+    after_key
+        .trim_ascii_start()
+        .strip_prefix(b":")
+        .is_some_and(|value| value.trim_ascii_start().starts_with(b"null"))
 }
 
 #[derive(serde::Deserialize)]
@@ -156,6 +180,17 @@ const IDEMPOTENT_READS: &[&str] = &[
     "web3_sha3",
 ];
 
+const NULL_WHEN_MISSING: &[&str] = &[
+    "eth_getTransactionReceipt",
+    "eth_getTransactionByHash",
+    "eth_getBlockByHash",
+    "eth_getBlockByNumber",
+];
+
+pub(crate) fn is_null_when_missing(method: &str) -> bool {
+    NULL_WHEN_MISSING.contains(&method)
+}
+
 fn is_idempotent_read(method: &str) -> bool {
     IDEMPOTENT_READS.contains(&method)
 }
@@ -213,7 +248,7 @@ struct IdEnvelope<'a> {
     id: Option<&'a RawValue>,
 }
 
-// Without it a `null` id reads as `None`; only a missing id makes a notification.
+// Without it a `null` value reads as `None`, the same as a missing one.
 fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
     <&RawValue>::deserialize(d).map(Some)
 }

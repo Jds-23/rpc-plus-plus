@@ -334,6 +334,15 @@ async fn lacking_method() -> wiremock::MockServer {
 }
 
 async fn ask(upstreams: &[&wiremock::MockServer], hedge: bool, method: &str) -> Value {
+    ask_with_null_retries(upstreams, hedge, method, 1).await
+}
+
+async fn ask_with_null_retries(
+    upstreams: &[&wiremock::MockServer],
+    hedge: bool,
+    method: &str,
+    max_null_retries: u64,
+) -> Value {
     let labels = ["one", "two", "three"];
     let mut settings = test_settings(
         labels
@@ -343,6 +352,7 @@ async fn ask(upstreams: &[&wiremock::MockServer], hedge: bool, method: &str) -> 
             .collect(),
     );
     settings.application.proxy.max_attempt = 3;
+    settings.application.proxy.max_null_retries = max_null_retries;
     settings.application.proxy.retry_after_in_millis = 0;
     settings.application.proxy.hedge.enabled = hedge;
     settings.application.proxy.hedge.after_in_millis = 5000;
@@ -469,6 +479,171 @@ async fn only_an_ordinary_failure_waits_retry_after() {
         assert_eq!(body["result"], "0xb");
         assert_eq!(started_at.elapsed() >= RETRY_AFTER, waits);
     }
+}
+
+const RECEIPT: &str = "eth_getTransactionReceipt";
+
+async fn null() -> wiremock::MockServer {
+    mock_rpc_server::ok(Value::Null).await
+}
+
+fn assert_null_result(body: &Value) {
+    assert_eq!(body, &json!({"jsonrpc":"2.0","id":1,"result":null}));
+}
+
+#[tokio::test]
+async fn a_null_result_asks_a_second_upstream() {
+    for hedge in [false, true] {
+        for method in [
+            RECEIPT,
+            "eth_getTransactionByHash",
+            "eth_getBlockByHash",
+            "eth_getBlockByNumber",
+        ] {
+            let lagging = null().await;
+            let live = mock_rpc_server::ok(json!({"status":"0x1","to":null})).await;
+
+            let body = ask(&[&lagging, &live], hedge, method).await;
+
+            assert_eq!(
+                body["result"],
+                json!({"status":"0x1","to":null}),
+                "{method}, hedge {hedge}"
+            );
+            assert_eq!((hits(&lagging).await, hits(&live).await), (1, 1));
+        }
+    }
+}
+
+#[tokio::test]
+async fn null_retries_stop_at_the_budget() {
+    for hedge in [false, true] {
+        for (max_null_retries, expected) in [(0, (1, 0, 0)), (1, (1, 1, 0)), (2, (1, 1, 1))] {
+            let (a, b, c) = (null().await, null().await, null().await);
+
+            let body = ask_with_null_retries(&[&a, &b, &c], hedge, RECEIPT, max_null_retries).await;
+
+            assert_null_result(&body);
+            assert_eq!(
+                (hits(&a).await, hits(&b).await, hits(&c).await),
+                expected,
+                "budget {max_null_retries}, hedge {hedge}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_null_from_any_other_method_is_final() {
+    for hedge in [false, true] {
+        for method in ["eth_call", "eth_getCode", "eth_getBlockReceipts", TRACE] {
+            let empty = null().await;
+            let live = mock_rpc_server::ok("0xb").await;
+
+            let body = ask(&[&empty, &live], hedge, method).await;
+
+            assert_null_result(&body);
+            assert_eq!(hits(&live).await, 0, "{method}, hedge {hedge}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failure_after_a_null_returns_the_null() {
+    for hedge in [false, true] {
+        let lagging = null().await;
+        let down = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+        let live = mock_rpc_server::ok("0xc").await;
+
+        let body = ask(&[&lagging, &down, &live], hedge, RECEIPT).await;
+
+        assert_null_result(&body);
+        assert_eq!(hits(&down).await, 1);
+        assert_eq!(hits(&live).await, 0, "hedge {hedge}: the budget is spent");
+    }
+}
+
+#[tokio::test]
+async fn a_final_error_after_a_null_returns_the_null() {
+    for hedge in [false, true] {
+        let lagging = null().await;
+        let invalid = mock_rpc_server::rpc_erroring(-32602, "invalid params").await;
+
+        let body = ask(&[&lagging, &invalid], hedge, RECEIPT).await;
+
+        assert_null_result(&body);
+        assert_eq!(hits(&invalid).await, 1);
+    }
+}
+
+#[tokio::test]
+async fn a_failure_before_a_null_leaves_the_budget_whole() {
+    for hedge in [false, true] {
+        let down = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+        let lagging = null().await;
+        let live = mock_rpc_server::ok("0xc").await;
+
+        let body = ask(&[&down, &lagging, &live], hedge, RECEIPT).await;
+
+        assert_eq!(body["result"], "0xc", "hedge {hedge}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_waits_retry_after_once_a_null_is_held() {
+    const RETRY_AFTER: Duration = Duration::from_millis(1500);
+    let lagging = null().await;
+    let down = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+    let live = mock_rpc_server::ok("0xc").await;
+    let mut settings = test_settings(vec![
+        rpc("one", lagging.uri()),
+        rpc("two", down.uri()),
+        rpc("three", live.uri()),
+    ]);
+    settings.application.proxy.max_null_retries = 2;
+    settings.application.proxy.retry_after_in_millis = RETRY_AFTER.as_millis() as u64;
+    let addr = spawn_app(settings).await;
+
+    let started_at = Instant::now();
+    let body = post(&reqwest::Client::new(), &addr, receipt(1)).await;
+
+    assert_eq!(body["result"], "0xc");
+    assert!(started_at.elapsed() < RETRY_AFTER);
+}
+
+#[tokio::test]
+async fn a_fast_null_from_the_hedge_does_not_beat_a_slow_receipt() {
+    let slow = mock_rpc_server::slow("0xa", Duration::from_millis(500)).await;
+    let lagging = null().await;
+    let mut settings = test_settings(vec![rpc("one", slow.uri()), rpc("two", lagging.uri())]);
+    settings.application.proxy.hedge.enabled = true;
+    settings.application.proxy.hedge.after_in_millis = 50;
+    let addr = spawn_app(settings).await;
+
+    let body = post(&reqwest::Client::new(), &addr, receipt(1)).await;
+
+    assert_eq!(body["result"], "0xa");
+    assert_eq!(hits(&lagging).await, 1);
+}
+
+#[tokio::test]
+async fn followers_share_a_null_under_their_own_id() {
+    let slow_null = mock_rpc_server::slow(Value::Null, UPSTREAM_DELAY).await;
+    let lagging = null().await;
+    let mut settings = test_settings(vec![rpc("one", slow_null.uri()), rpc("two", lagging.uri())]);
+    settings.application.proxy.dedup.enabled = true;
+    let addr = spawn_app(settings).await;
+
+    let answers = all_at_once(&addr, (0..5).map(receipt).collect()).await;
+
+    for (id, answer) in answers.iter().enumerate() {
+        assert_eq!(answer, &json!({"jsonrpc":"2.0","id":id,"result":null}));
+    }
+    assert_eq!((hits(&slow_null).await, hits(&lagging).await), (1, 1));
+}
+
+fn receipt(id: u64) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":RECEIPT,"params":["0xaa"]})
 }
 
 #[tokio::test]

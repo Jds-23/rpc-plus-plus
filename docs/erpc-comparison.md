@@ -14,7 +14,7 @@ For the gaps in order of importance, see [erpc-gap-priorities.md](erpc-gap-prior
 | Method routing | ✗ `-32601` moves the call to the next upstream, but nothing remembers which upstream lacks the method | ✓ routes each method to upstreams that support it |
 | Block-head tracking | ✗ | ✓ polls latest and finalized per upstream; benches stalled heads; serves a block that a quorum has |
 | Retry / failover | ✓ serial; reads after any retryable failure, all methods after `-32601`; `max_attempt`, `retry_after_in_millis` | ✓ rotates upstream |
-| Missing-data retry | ✗ `"result": null` counts as success | ✓ paced to block time |
+| Missing-data retry | Partial: a `null` receipt, transaction, or block is checked on another upstream at once; `max_null_retries`; not paced to block time | ✓ paced to block time |
 | Timeout | ✓ per call, `rpc_timeout_in_millis` | ✓ three nested layers |
 | Hedging | ✓ opt-in; global threshold, per-upstream override; never hedges writes | ✓ can hedge `eth_sendRawTransaction` on EVM |
 | Circuit breaker | ✗ | ✓ |

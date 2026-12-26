@@ -30,8 +30,7 @@ const COALESCED_HELP: &str = "Requests answered by another request's flight";
 const REQUESTS_NAME: &str = "rpc_requests_total";
 const REQUESTS_HELP: &str = "Requests that ran their own upstream ranking, by method and outcome";
 const REQUEST_ATTEMPTS_NAME: &str = "rpc_request_attempts";
-const REQUEST_ATTEMPTS_HELP: &str =
-    "Upstream attempts per request, hedges included; above 1 means failover or a hedge";
+const REQUEST_ATTEMPTS_HELP: &str = "Upstream attempts per request, hedges included; above 1 means a failover, a hedge, or a null result retry";
 const REQUEST_DURATION_NAME: &str = "rpc_request_duration_seconds";
 const REQUEST_DURATION_HELP: &str =
     "Time from receiving a request to its answer, failovers and hedges included, by method";
@@ -658,7 +657,7 @@ rpc_requests_total{chain="main",method="other",outcome="success"} 0
 rpc_requests_total{chain="main",method="other",outcome="failed"} 1
 "#;
 
-    const EXPECTED_REQUEST_ATTEMPTS: &str = r#"# HELP rpc_request_attempts Upstream attempts per request, hedges included; above 1 means failover or a hedge
+    const EXPECTED_REQUEST_ATTEMPTS: &str = r#"# HELP rpc_request_attempts Upstream attempts per request, hedges included; above 1 means a failover, a hedge, or a null result retry
 # TYPE rpc_request_attempts histogram
 rpc_request_attempts_bucket{chain="main",method="eth_call",le="1"} 1
 rpc_request_attempts_bucket{chain="main",method="eth_call",le="2"} 2

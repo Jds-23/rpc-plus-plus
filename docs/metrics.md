@@ -9,12 +9,12 @@
 | `rpc_requests_total` | `chain`, `method`, `outcome` | Each request that ran its own upstream ranking, once, however it ended. |
 | `rpc_requests_coalesced_total` | `chain` | Each request that dedup answered with another request's call. |
 | `rpc_request_attempts` | `chain`, `method` | The number of upstream calls that one ranking made. With hedging on, a hedge is an attempt. |
-| `rpc_request_duration_seconds` | `chain`, `method` | The time of one ranking, from the request to its answer. Failovers and hedges are included. |
+| `rpc_request_duration_seconds` | `chain`, `method` | The time of one ranking, from the request to its answer. Failovers, hedges, and `null` result retries are included. |
 | `rpc_attempts_total` | `chain`, `upstream`, `outcome` | Each upstream call by its result. |
 | `rpc_attempt_duration_seconds` | `chain`, `upstream` | The time of one upstream call. |
-| `rpc_failovers_total` | `chain`, `upstream` | Each time the ranking moved past that upstream after a retryable failure or a `-32601` (method not found) error. Hedges are not counted. |
+| `rpc_failovers_total` | `chain`, `upstream` | Each time the ranking moved past that upstream after a retryable failure or a `-32601` (method not found) error. Hedges and moves after a `null` result are not counted. |
 | `rpc_hedges_total` | `chain`, `upstream`, `to` | Each hedge, by the slow `upstream` and the upstream it hedged `to`. |
-| `rpc_hedge_wins_total` | `chain`, `upstream`, `to` | Each hedge that answered first. |
+| `rpc_hedge_wins_total` | `chain`, `upstream`, `to` | Each hedge whose answer went to the caller. |
 
 Every series carries the `chain` label, set to the chain's configured name.
 
@@ -22,7 +22,7 @@ A rejected batch counts in no metric.
 
 The `method` label is one of the known read and send methods, or `other` for any other method. The label set therefore cannot grow with what callers send. A method appears on `/metrics` only after a request for it has run.
 
-More than one attempt in `rpc_request_attempts` means a failover, a hedge, or both. To count failovers alone, use `rpc_failovers_total`.
+More than one attempt in `rpc_request_attempts` means a failover, a hedge, a retry after a `null` result, or a mix of them. To count failovers alone, use `rpc_failovers_total`.
 
 ## Dashboard
 

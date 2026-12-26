@@ -19,8 +19,8 @@ use uuid::Uuid;
 use crate::{
     decider::Decider,
     jsonrpc::{
-        JSONRPC_INTERNAL_ERROR, Shape, dedup_key, is_write_method, method_label, readdress,
-        request_id, shape,
+        JSONRPC_INTERNAL_ERROR, Shape, dedup_key, is_null_result, is_null_when_missing,
+        is_write_method, method_label, readdress, request_id, shape,
     },
     observer::{Observer, snapshot::HedgeSnapshot},
     proxy::{
@@ -33,6 +33,7 @@ use crate::{
 };
 
 const DEFAULT_MAX_ATTEMPT: u64 = 3;
+const DEFAULT_MAX_NULL_RETRIES: u64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RequestId(Uuid);
@@ -59,6 +60,7 @@ struct Core {
     observer: Arc<dyn Observer>,
     decider: Arc<dyn Decider>,
     max_attempt: usize,
+    max_null_retries: u64,
     retry_after: Duration,
     dispatch: Dispatch,
 }
@@ -102,6 +104,7 @@ impl Pipeline {
         decider: Arc<dyn Decider>,
         observer: Arc<dyn Observer>,
         #[builder(default = DEFAULT_MAX_ATTEMPT)] max_attempt: u64,
+        #[builder(default = DEFAULT_MAX_NULL_RETRIES)] max_null_retries: u64,
         #[builder(default = DEFAULT_RETRY_AFTER)] retry_after: Duration,
         #[builder(default)] dispatch: Dispatch,
         #[builder(default)] dedup: bool,
@@ -114,6 +117,7 @@ impl Pipeline {
                 decider,
                 observer,
                 max_attempt: max_attempt as usize,
+                max_null_retries,
                 retry_after,
                 dispatch,
             }),
@@ -225,6 +229,10 @@ impl Core {
         run(self.clone(), ranking, body, received_at)
     }
 
+    fn is_retried_null(&self, method: &str, reply: &Reply) -> bool {
+        self.max_null_retries > 0 && is_null_when_missing(method) && is_null_result(&reply.body)
+    }
+
     async fn walk<'c>(
         &self,
         ranking: &'c [Arc<Upstream>],
@@ -238,12 +246,23 @@ impl Core {
 
         let mut last_failure: Option<CallError> = None;
         let mut wait = Duration::ZERO;
+        let mut held_null: Option<Answered> = None;
+        let mut null_retries = self.max_null_retries;
+        let mut after_null = false;
 
         for upstream in ranking {
             if tried.len() >= self.max_attempt {
                 break;
             }
-            if let Some(from) = tried.last() {
+            if held_null.is_some() {
+                if null_retries == 0 {
+                    break;
+                }
+                null_retries -= 1;
+            }
+            if after_null {
+                log_null_retry(tried.len() + 1, upstream);
+            } else if let Some(from) = tried.last() {
                 self.observer.record_failover(from);
                 tokio::time::sleep(wait).await;
             }
@@ -260,23 +279,29 @@ impl Core {
             .await
             {
                 Ok(reply) => {
-                    return Finished {
-                        result: Ok(Answered {
-                            reply,
-                            upstream: upstream.id(),
-                        }),
-                        tried,
-                        hedge,
+                    after_null = self.is_retried_null(method, &reply);
+                    let answered = Answered {
+                        reply,
+                        upstream: upstream.id(),
                     };
+                    if !after_null {
+                        return Finished {
+                            result: Ok(answered),
+                            tried,
+                            hedge,
+                        };
+                    }
+                    held_null.get_or_insert(answered);
                 }
                 Err(failure) => {
+                    after_null = false;
                     let not_found = failure.is_method_not_found();
                     let advances = not_found || (retry && failure.is_retryable());
                     keep_failure(&mut last_failure, failure);
                     if !advances {
                         break;
                     }
-                    wait = if not_found {
+                    wait = if not_found || held_null.is_some() {
                         Duration::ZERO
                     } else {
                         self.retry_after
@@ -286,7 +311,8 @@ impl Core {
         }
 
         Finished {
-            result: Err(last_failure.map_or(Failure::NoUpstream, Failure::Call)),
+            result: held_null
+                .ok_or_else(|| last_failure.map_or(Failure::NoUpstream, Failure::Call)),
             tried,
             hedge,
         }
@@ -298,27 +324,37 @@ impl Core {
         body: &Bytes,
         method: &str,
     ) -> Finished<'c> {
-        let raced = race(ranking, self.max_attempt, |upstream, start| {
-            let hedge = match start.cause {
-                Cause::First => false,
-                Cause::Hedge { overtaken } => {
-                    self.observer.record_hedge(overtaken.id(), upstream.id());
-                    true
-                }
-                Cause::Failover { from } => {
-                    self.observer.record_failover(from.id());
-                    false
-                }
-            };
-            try_once(
-                self.observer.as_ref(),
-                upstream,
-                body,
-                method,
-                start.index as u64 + 1,
-                hedge,
-            )
-        })
+        let raced = race(
+            ranking,
+            self.max_attempt,
+            self.max_null_retries,
+            |reply| self.is_retried_null(method, reply),
+            |upstream, start| {
+                let hedge = match start.cause {
+                    Cause::First => false,
+                    Cause::Hedge { overtaken } => {
+                        self.observer.record_hedge(overtaken.id(), upstream.id());
+                        true
+                    }
+                    Cause::Failover { from } => {
+                        self.observer.record_failover(from.id());
+                        false
+                    }
+                    Cause::NullResult => {
+                        log_null_retry(start.index + 1, upstream);
+                        false
+                    }
+                };
+                try_once(
+                    self.observer.as_ref(),
+                    upstream,
+                    body,
+                    method,
+                    start.index as u64 + 1,
+                    hedge,
+                )
+            },
+        )
         .await;
         if let Ok(Won {
             index,
@@ -339,6 +375,14 @@ impl Core {
             hedge: Some(raced.hedge),
         }
     }
+}
+
+fn log_null_retry(attempt: usize, upstream: &Upstream) {
+    debug!(
+        event = "null_result_retried",
+        attempt,
+        upstream = %upstream.id(),
+    );
 }
 
 fn keep_failure(kept: &mut Option<CallError>, failure: CallError) {
