@@ -4,7 +4,7 @@ This page lists what [eRPC](https://github.com/erpc/erpc) has and rpc-plus-plus 
 
 The rpc-plus-plus column was checked against `src/` on `main` on 2026-12-25. The eRPC column comes from [docs.erpc.cloud](https://docs.erpc.cloud/), read on the same date, not from running eRPC.
 
-The ranking puts wrong or failed answers first, then security, cost, scale, and convenience. Effort is an estimate against the current code: **S** fits in one PR, **M** needs a design doc, and **L** spans releases.
+The ranking puts wrong or failed answers first, then security, cost, scale, and convenience. Gap 5 keeps its place although static API keys now cover its most serious part. Effort is an estimate against the current code: **S** fits in one PR, **M** needs a design doc, and **L** spans releases.
 
 ## Critical
 
@@ -14,7 +14,7 @@ The ranking puts wrong or failed answers first, then security, cost, scale, and 
 | 2 | Block-head tracking | None. A lagging node looks healthy. | Polls the latest and finalized blocks of each upstream, benches stalled heads, and serves a block that a quorum has. | `LEAST_LATENCY` can prefer a fast node with old data, and the block number can go backward between calls. The cache (#6) also needs the finalized block. | M | #107 |
 | 3 | Missing-data retry | `"result": null` counts as a success and goes back to the caller. A not-found error (`-32001`) does move to the next upstream. | Retries empty results, paced to block time. | A lagging node can report that a receipt or block does not exist when another node has it. | S to M | #109 |
 | 4 | JSON-RPC batches | HTTP `400` | Splits a batch, runs the calls in parallel, and merges the results in order. | A client that sends batches can't use the proxy. | M | #43 |
-| 5 | Authentication | None | Token, JWT, SIWE, and IP allowlist. | Anyone who can reach the proxy can spend the upstream API keys. | S | #37 |
+| 5 | Authentication beyond static API keys | Opt-in static API keys on `/rpc/{chain}`, read at startup (#37). No JWT, SIWE, or IP allowlist. | Token, JWT, SIWE, and IP allowlist. | A static key has no expiry, and rotating it takes a restart. Auth is off by default, so without keys anyone who can reach the proxy can spend the upstream API keys. | M | none |
 
 ## High
 
@@ -50,4 +50,4 @@ The ranking puts wrong or failed answers first, then security, cost, scale, and 
 
 ## Suggested order of work
 
-Start with 1, 3, 5, 2, 4, then 6. Gaps 3 and 5 are small, and gap 2 comes before gap 6 because the cache needs the finalized block.
+Start with 1, 3, 2, 4, then 6. Gap 3 is small, and gap 2 comes before gap 6 because the cache needs the finalized block.

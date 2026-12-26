@@ -1,6 +1,6 @@
 # rpc-plus-plus vs eRPC
 
-Feature comparison against [eRPC](https://github.com/erpc/erpc). rpc-plus-plus as of v0.5 (least-latency) plus multichain;
+Feature comparison against [eRPC](https://github.com/erpc/erpc). rpc-plus-plus as of v0.5 (least-latency) plus multichain and API-key auth;
 eRPC from its README and [docs.erpc.cloud](https://docs.erpc.cloud/), read 2026-12-25.
 For the gaps in order of importance, see [erpc-gap-priorities.md](erpc-gap-priorities.md).
 
@@ -26,7 +26,7 @@ For the gaps in order of importance, see [erpc-gap-priorities.md](erpc-gap-prior
 | WebSocket / `eth_subscribe` | ✗ | ✓ off by default |
 | Per-request directives | ✗ | ✓ HTTP headers or query parameters |
 | Rate limits / budgets | ✗ | ✓ four layers, compute-unit budgets, auto-tuning |
-| Auth | ✗ deprioritized (spec §3.5) | ✓ token, JWT, SIWE, basic auth, IP allowlist |
+| Auth | Partial: opt-in static API keys on `/rpc/{chain}`, from `${VAR}` references; no JWT, SIWE, basic auth or IP allowlist | ✓ token, JWT, SIWE, basic auth, IP allowlist |
 | CORS | ✓ `/rpc/{chain}` only, allow-listed origins or `*` | ✓ |
 | Error normalization | ✗ passed through | ✓ same codes across providers |
 | Health endpoint | Partial: `GET /healthz`, `GET /healthz/{chain}`, `GET /livez`; no decider reports not-ready yet, so a known chain always gets `200` | ✓ 8 probe strategies; ready, draining or broken |

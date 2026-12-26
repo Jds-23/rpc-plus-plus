@@ -8,7 +8,7 @@ use std::{sync::Arc, time::Duration};
 use rpc_plus_plus::{
     app::{self, Application, build_pipeline},
     config::{
-        ApplicationSettings, ChainSettings, CorsSettings, DeciderKind, DedupSettings,
+        ApplicationSettings, AuthSettings, ChainSettings, CorsSettings, DeciderKind, DedupSettings,
         HedgeSettings, ProxySettings, Settings, UpstreamSettings,
     },
     decider::{
@@ -46,6 +46,7 @@ pub fn test_settings(upstreams: Vec<UpstreamSettings>) -> Settings {
             port: 0,
             proxy: test_proxy(),
             cors: CorsSettings::default(),
+            auth: AuthSettings::default(),
         },
         chains: vec![ChainSettings {
             name: TEST_CHAIN.to_string(),

@@ -20,6 +20,8 @@ application:
       after_in_millis: 250
     dedup:
       enabled: false
+  auth:
+    api_keys: []              # empty turns auth off
   cors:
     allowed_origins: []
 
@@ -50,7 +52,7 @@ chains:                       # required, at least one
 
 `port` is the port the proxy listens on.
 
-`host` is the address the proxy binds to. The default is loopback. Inside a container, `host` must be `0.0.0.0`. The proxy has no authentication, so a proxy that other hosts can reach is an open relay that spends your upstream API keys.
+`host` is the address the proxy binds to. The default is loopback. Inside a container, `host` must be `0.0.0.0`. Auth is off by default. Without it, a proxy that other hosts can reach is an open relay that spends your upstream API keys. To require a key from callers, set [`application.auth`](#applicationauth).
 
 ## `application.proxy`
 
@@ -76,6 +78,47 @@ When `enabled` is `true`, concurrent requests with the same `method` and `params
 
 Dedup is not a cache. A request that arrives after the shared call has finished makes a new call. Hedging and dedup work together. Each coalesced request logs a `request_coalesced` line with the `leader_request_id` of the request whose upstream attempts it shared. Design: [v0.4-DEDUP.md](design/v0.4-DEDUP.md).
 
+## `application.auth`
+
+`api_keys` lists the keys that callers can use on `/rpc/{chain}`. An empty list, the default, turns auth off, and the proxy accepts any caller.
+
+```yaml
+application:
+  auth:
+    api_keys:
+      - ${PROXY_API_KEY}
+```
+
+Each entry must be exactly one `${VAR}` reference, so keys stay out of the file. The proxy reads the values at startup, from the environment or from [the `.env` file](#environment-variables). These settings stop startup:
+
+- A literal key, or an entry with any text around the `${VAR}` reference.
+- An unset or empty variable.
+- A value that contains whitespace or anything other than visible ASCII characters.
+- An unknown field under `auth`.
+
+An error about an entry names it by its index in the list and never prints the value.
+
+A caller sends its key in one of two headers:
+
+- `Authorization: Bearer <key>`
+- `X-Api-Key: <key>`
+
+If a request has a Bearer token, the proxy checks that token and ignores `X-Api-Key`.
+
+A call with a missing or unknown key gets HTTP `401` with a `WWW-Authenticate: Bearer` header and this JSON-RPC error:
+
+```json
+{"error":{"code":-32600,"message":"unauthorized"},"id":null,"jsonrpc":"2.0"}
+```
+
+The proxy checks the key before it looks up the chain, and a rejected call never reaches an upstream. Each rejected call logs an `auth_rejected` line whose `reason` is `missing_key` or `unknown_key`. The line never contains the key. The `startup_ready` line has a boolean `auth` field that shows whether auth is on.
+
+`/healthz`, `/healthz/{chain}`, `/livez`, and `/metrics` never require a key.
+
+A change to the keys takes effect only after a restart. To rotate a key without rejecting callers, list the old key and the new key together and restart the proxy. After every caller uses the new key, remove the old one and restart again.
+
+Every key can call every chain, and the proxy has no rate limit per key. The proxy does not terminate TLS. Unless something in front of it does, keys cross the network in clear text.
+
 ## `application.cors`
 
 `allowed_origins` lists the origins whose pages can call `/rpc/{chain}` from a browser.
@@ -84,7 +127,7 @@ Dedup is not a cache. A request that arrives after the shared call has finished 
 - `["*"]` allows any origin. `*` must be the only entry.
 - Write each origin exactly as a browser sends it in `Origin`: lowercase `scheme://host[:port]`, with no path, no trailing slash, and no default port. Any other spelling can never match, so it stops startup.
 
-The proxy allows only `POST` with a `Content-Type` header. Browsers can cache the preflight response for one hour. CORS controls only which pages can read the responses. CORS is not access control, because curl and backends ignore it.
+The proxy allows only `POST` with a `Content-Type` header. When auth is on, the proxy also allows the `Authorization` and `X-Api-Key` headers. A preflight request needs no key. Browsers can cache the preflight response for one hour. CORS controls only which pages can read the responses. CORS is not access control, because curl and backends ignore it. For access control, use [`application.auth`](#applicationauth).
 
 ## `chains`
 
@@ -132,9 +175,9 @@ At startup, the proxy sends `eth_chainId` to every upstream of every chain, conc
 - If an upstream returns a different chain ID, startup stops. The `startup_failed` line names the chain, the upstream label, the expected ID, and the actual ID.
 - If an upstream can't be reached or returns something other than a hex chain ID, the proxy logs a `chain_id_unverified` warning with `chain`, `upstream`, and `error`, and startup continues.
 
-### Environment variables in URLs
+### Environment variables
 
-The proxy expands `${VAR}` from the environment at startup, so keys stay out of the file. An unset or empty variable stops startup with a `startup_failed` line that names the variable and not the URL. A bare `$VAR` is literal text. The braces are required.
+The proxy expands `${VAR}` in upstream URLs and in `application.auth.api_keys` from the environment at startup, so keys stay out of the file. In a URL, an unset or empty variable stops startup with a `startup_failed` line that names the variable and not the URL. The rules for `api_keys` entries are in [`application.auth`](#applicationauth). A bare `$VAR` is literal text. The braces are required.
 
 At startup, the proxy also reads a `.env` file from the working directory, if there is one. A variable that is already set in the environment keeps its value. `.env` is gitignored.
 

@@ -35,12 +35,19 @@ pub struct CorsSettings {
     pub allowed_origins: Vec<String>,
 }
 
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct AuthSettings {
+    pub api_keys: Vec<String>,
+}
+
 #[derive(serde::Deserialize)]
 pub struct ApplicationSettings {
     pub port: u16,
     pub host: String,
     pub proxy: ProxySettings,
     pub cors: CorsSettings,
+    pub auth: AuthSettings,
 }
 
 pub struct Settings {
@@ -222,6 +229,10 @@ pub enum SettingsError {
     DuplicateCorsOrigin(String),
     #[error("cors origin \"*\" must be the only entry")]
     WildcardCorsOriginMixed,
+    #[error("application.auth.api_keys[{index}] must be exactly one ${{VAR}} reference")]
+    LiteralApiKey { index: usize },
+    #[error("application.auth.api_keys[{index}] must expand to visible ASCII without whitespace")]
+    UnusableApiKey { index: usize },
 }
 
 pub fn get_settings() -> Result<Settings> {
@@ -248,6 +259,7 @@ where
         .set_default("application.proxy.hedge.after_in_millis", 250)?
         .set_default("application.proxy.dedup.enabled", false)?
         .set_default("application.cors.allowed_origins", Vec::<String>::new())?
+        .set_default("application.auth.api_keys", Vec::<String>::new())?
         .set_default("decider", "ROUND_ROBIN")?
         .add_source(source)
         .build()?;
@@ -294,7 +306,20 @@ fn expand_env(
         *origin = expand_str(origin, get)?;
     }
 
+    for (index, key) in raw.application.auth.api_keys.iter_mut().enumerate() {
+        if !is_env_reference(key) {
+            return Err(SettingsError::LiteralApiKey { index });
+        }
+        *key = expand_str(key, get)?;
+    }
+
     Ok(())
+}
+
+fn is_env_reference(raw: &str) -> bool {
+    raw.strip_prefix("${")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .is_some_and(|name| !name.trim().is_empty() && !name.contains(['$', '{', '}']))
 }
 
 fn expand_str(raw: &str, get: &dyn Fn(&str) -> Option<String>) -> Result<String, SettingsError> {
@@ -384,6 +409,7 @@ fn validate_settings(settings: &Settings) -> Result<(), SettingsError> {
     }
 
     validate_cors(&settings.application.cors)?;
+    validate_auth(&settings.application.auth)?;
 
     let mut chain_ids: HashMap<u64, &str> = HashMap::new();
     for chain in &settings.chains {
@@ -504,6 +530,16 @@ fn validate_cors(cors: &CorsSettings) -> Result<(), SettingsError> {
         })?;
         if !seen.insert(origin.as_str()) {
             return Err(SettingsError::DuplicateCorsOrigin(origin.clone()));
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_auth(auth: &AuthSettings) -> Result<(), SettingsError> {
+    for (index, key) in auth.api_keys.iter().enumerate() {
+        if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(SettingsError::UnusableApiKey { index });
         }
     }
 
@@ -633,6 +669,7 @@ application:
         assert_eq!(settings.chains[0].upstreams[0].hedge_after_in_millis, None);
         assert!(!settings.application.proxy.dedup.enabled);
         assert!(settings.application.cors.allowed_origins.is_empty());
+        assert!(settings.application.auth.api_keys.is_empty());
     }
 
     #[test]
@@ -1077,6 +1114,107 @@ application:
         let settings = parse(&format!("{MINIMAL}  cors: {{}}\n")).expect("the config should load");
 
         assert!(settings.application.cors.allowed_origins.is_empty());
+    }
+
+    fn with_api_keys(keys: &[&str]) -> String {
+        let mut yaml = format!("{MINIMAL}  auth:\n    api_keys:\n");
+        for key in keys {
+            yaml.push_str(&format!("      - {key:?}\n"));
+        }
+        yaml
+    }
+
+    #[test]
+    fn api_keys_are_expanded_from_the_environment() {
+        let settings = parse_with_env(
+            &with_api_keys(&["${KEY_A}", "${KEY_B}"]),
+            &[("KEY_A", "alpha"), ("KEY_B", "br${avo}")],
+        )
+        .expect("the config should load");
+
+        assert_eq!(settings.application.auth.api_keys, ["alpha", "br${avo}"]);
+    }
+
+    #[test]
+    fn a_literal_api_key_is_rejected_without_revealing_it() {
+        let cases = [
+            "hunter2",
+            "hunter2${KEY}",
+            "${KEY}hunter2",
+            "${KEY}${KEY}",
+            " ${KEY}",
+            "${KEY",
+            "${}",
+            "${ }",
+            "",
+        ];
+
+        for key in cases {
+            let yaml = with_api_keys(&["${KEY}", key]);
+            let env = [("KEY", "alpha")];
+            let error = rejection(&yaml, &env);
+
+            assert!(
+                matches!(error, SettingsError::LiteralApiKey { index: 1 }),
+                "{key:?}: {error}"
+            );
+            assert!(!error_of(&yaml, &env).contains("hunter2"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_api_key_from_an_unset_or_empty_variable_is_an_error() {
+        for env in [&[][..], &[("KEY", "")]] {
+            let error = rejection(&with_api_keys(&["${KEY}"]), env);
+
+            assert!(
+                matches!(&error, SettingsError::UnsetEnvVar(name) if name == "KEY"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unusable_api_key_is_rejected_without_revealing_it() {
+        for value in ["hunter2\n", " hunter2", "hunter2 x", "hunter2é", " "] {
+            let yaml = with_api_keys(&["${KEY}"]);
+            let error = rejection(&yaml, &[("KEY", value)]);
+
+            assert!(
+                matches!(error, SettingsError::UnusableApiKey { index: 0 }),
+                "{value:?}: {error}"
+            );
+            assert!(
+                !error_of(&yaml, &[("KEY", value)]).contains("hunter2"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_auth_field_is_an_error() {
+        let error = error_of(
+            &format!("{MINIMAL}  auth:\n    api_key:\n      - ${{KEY}}\n"),
+            &[("KEY", "alpha")],
+        );
+
+        assert!(error.contains("api_key"), "{error}");
+    }
+
+    #[test]
+    fn a_null_auth_block_or_key_list_is_an_error() {
+        for auth in ["  auth:\n", "  auth:\n    api_keys:\n"] {
+            let error = error_of(&format!("{MINIMAL}{auth}"), &[]);
+
+            assert!(error.contains("application.auth"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_empty_auth_block_means_no_keys() {
+        let settings = parse(&format!("{MINIMAL}  auth: {{}}\n")).expect("the config should load");
+
+        assert!(settings.application.auth.api_keys.is_empty());
     }
 
     const TWO_CHAINS: &str = r#"
