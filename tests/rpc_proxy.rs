@@ -294,6 +294,38 @@ async fn a_failed_write_is_not_retried_while_hedging() {
     );
 }
 
+async fn assert_not_retried_with_hedging_off(method: &str) {
+    let down = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+    let live = mock_rpc_server::ok("0xb").await;
+    let mut settings = test_settings(vec![rpc("one", down.uri()), rpc("two", live.uri())]);
+    settings.application.proxy.hedge.enabled = false;
+    settings.application.proxy.retry_after_in_millis = 0;
+    let addr = spawn_app(settings).await;
+
+    let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":["0x00"]});
+    let body = post(&reqwest::Client::new(), &addr, request).await;
+
+    assert_eq!(body["error"]["code"], -32603, "its own failure");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("503"), "got {message:?}");
+    assert_eq!(hits(&down).await, 1);
+    assert_eq!(
+        hits(&live).await,
+        0,
+        "the first send may already have landed"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_write_is_not_retried_with_hedging_off() {
+    assert_not_retried_with_hedging_off(SEND_RAW).await;
+}
+
+#[tokio::test]
+async fn a_failed_unknown_method_is_not_retried_with_hedging_off() {
+    assert_not_retried_with_hedging_off("eth_notARealMethod").await;
+}
+
 #[tokio::test]
 async fn a_slow_read_is_hedged() {
     let slow = mock_rpc_server::slow("0xa", std::time::Duration::from_millis(500)).await;

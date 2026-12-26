@@ -58,15 +58,15 @@ chains:                       # required, at least one
 
 `max_attempt` is the largest number of upstream calls that one request can make.
 
-`retry_after_in_millis` is the wait before the proxy retries a call on the next upstream, in milliseconds. The default is `0`, which retries at once. The next upstream is a different provider, so a wait rarely helps it answer.
+`retry_after_in_millis` is the wait before the proxy retries a read on the next upstream, in milliseconds. The default is `0`, which retries at once. The next upstream is a different provider, so a wait rarely helps it answer.
 
 `rpc_timeout_in_millis` is how long the proxy waits for one upstream call, in milliseconds. The value must be at least 1. The `LEAST_LATENCY` decider also scores a failed call as this long.
 
-`max_response_bytes` is the largest upstream response the proxy reads. The default is 10 MiB. A larger response fails the call as `read_failed`, and the proxy tries the next upstream. The value must be at least 1.
+`max_response_bytes` is the largest upstream response the proxy reads. The default is 10 MiB. A larger response fails the call as `read_failed`, and the proxy tries the next upstream if the call is a read. The value must be at least 1.
 
 ### `hedge`
 
-When `enabled` is `true`, the proxy sends a read to the next upstream in the ranking after the current upstream has gone `after_in_millis` without an answer. The proxy returns the first answer. The proxy never hedges writes. With hedging on, a write goes to the first upstream in the ranking only, and the proxy does not retry it on another upstream.
+When `enabled` is `true`, the proxy sends a read to the next upstream in the ranking after the current upstream has gone `after_in_millis` without an answer. The proxy returns the first answer. The proxy never hedges writes. With hedging on or off, a write goes to the first upstream in the ranking only, and the proxy does not retry it on another upstream. The proxy treats a method that it does not recognize as a write.
 
 `after_in_millis` must be at least 1. `chains.<name>.upstreams[].hedge_after_in_millis` overrides it for one upstream and must also be at least 1. Design: [v0.3-HEDGING.md](design/v0.3-HEDGING.md).
 

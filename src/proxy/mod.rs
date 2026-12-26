@@ -202,9 +202,9 @@ async fn run(
 ) -> Reply {
     let method = method_label(&body);
     let finished = match (core.dispatch, is_write_method(method)) {
-        (Dispatch::Hedged, false) => core.race(&ranking, &body).await,
-        (Dispatch::Hedged, true) => core.send_once(&ranking, &body).await,
-        (Dispatch::Sequential, _) => core.walk(&ranking, &body).await,
+        (_, true) => core.send_once(&ranking, &body, method).await,
+        (Dispatch::Hedged, false) => core.race(&ranking, &body, method).await,
+        (Dispatch::Sequential, false) => core.walk(&ranking, &body, method).await,
     };
     core.observer.record_request(
         method,
@@ -225,7 +225,12 @@ impl Core {
         run(self.clone(), ranking, body, received_at)
     }
 
-    async fn walk<'c>(&self, ranking: &'c [Arc<Upstream>], body: &Bytes) -> Finished<'c> {
+    async fn walk<'c>(
+        &self,
+        ranking: &'c [Arc<Upstream>],
+        body: &Bytes,
+        method: &str,
+    ) -> Finished<'c> {
         let mut tried: Vec<&UpstreamId> = Vec::with_capacity(ranking.len());
 
         let mut last_failure: Option<CallError> = None;
@@ -244,6 +249,7 @@ impl Core {
                 self.observer.as_ref(),
                 upstream,
                 body,
+                method,
                 tried.len() as u64,
                 false,
             )
@@ -276,16 +282,22 @@ impl Core {
         }
     }
 
-    async fn send_once<'c>(&self, ranking: &'c [Arc<Upstream>], body: &Bytes) -> Finished<'c> {
-        let no_hedge = HedgeSnapshot { started: 0, won: 0 };
+    async fn send_once<'c>(
+        &self,
+        ranking: &'c [Arc<Upstream>],
+        body: &Bytes,
+        method: &str,
+    ) -> Finished<'c> {
+        let no_hedge =
+            (self.dispatch == Dispatch::Hedged).then_some(HedgeSnapshot { started: 0, won: 0 });
         let Some(upstream) = ranking.first() else {
             return Finished {
                 result: Err(Failure::NoUpstream),
                 tried: Vec::new(),
-                hedge: Some(no_hedge),
+                hedge: no_hedge,
             };
         };
-        let result = try_once(self.observer.as_ref(), upstream, body, 1, false).await;
+        let result = try_once(self.observer.as_ref(), upstream, body, method, 1, false).await;
 
         Finished {
             result: result
@@ -295,11 +307,16 @@ impl Core {
                 })
                 .map_err(Failure::Call),
             tried: vec![upstream.id()],
-            hedge: Some(no_hedge),
+            hedge: no_hedge,
         }
     }
 
-    async fn race<'c>(&self, ranking: &'c [Arc<Upstream>], body: &Bytes) -> Finished<'c> {
+    async fn race<'c>(
+        &self,
+        ranking: &'c [Arc<Upstream>],
+        body: &Bytes,
+        method: &str,
+    ) -> Finished<'c> {
         let raced = race(ranking, self.max_attempt, |upstream, start| {
             let hedge = match start.cause {
                 Cause::First => false,
@@ -316,6 +333,7 @@ impl Core {
                 self.observer.as_ref(),
                 upstream,
                 body,
+                method,
                 start.index as u64 + 1,
                 hedge,
             )
