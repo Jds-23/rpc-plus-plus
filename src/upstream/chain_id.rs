@@ -30,7 +30,7 @@ struct Answer {
 
 pub async fn query(upstream: &Upstream) -> Result<u64, ChainIdError> {
     let outcome = upstream
-        .call(&Bytes::from_static(ETH_CHAIN_ID.as_bytes()))
+        .call(&Bytes::from_static(ETH_CHAIN_ID.as_bytes()), None)
         .await
         .result?;
     let answer: Answer =

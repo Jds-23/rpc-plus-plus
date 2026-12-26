@@ -62,6 +62,7 @@ struct Core {
     max_attempt: usize,
     max_null_retries: u64,
     retry_after: Duration,
+    request_deadline: Option<Duration>,
     dispatch: Dispatch,
 }
 
@@ -70,6 +71,33 @@ pub enum Dispatch {
     #[default]
     Sequential,
     Hedged,
+}
+
+#[derive(Clone, Copy)]
+struct Deadline {
+    at: tokio::time::Instant,
+    limit: Duration,
+}
+
+impl Deadline {
+    fn new(received_at: Instant, limit: Duration) -> Option<Self> {
+        let at = tokio::time::Instant::from_std(received_at).checked_add(limit)?;
+        Some(Deadline { at, limit })
+    }
+
+    fn passed(&self) -> bool {
+        self.passed_by(tokio::time::Instant::now())
+    }
+
+    fn passed_by(&self, at: tokio::time::Instant) -> bool {
+        at >= self.at
+    }
+
+    fn error(&self) -> Failure {
+        Failure::DeadlineExpired {
+            deadline: self.limit,
+        }
+    }
 }
 
 struct Finished<'c> {
@@ -87,6 +115,8 @@ struct Answered<'c> {
 enum Failure {
     #[error("no upstream available")]
     NoUpstream,
+    #[error("request deadline of {} ms expired", deadline.as_millis())]
+    DeadlineExpired { deadline: Duration },
     #[error(transparent)]
     Call(CallError),
 }
@@ -106,6 +136,7 @@ impl Pipeline {
         #[builder(default = DEFAULT_MAX_ATTEMPT)] max_attempt: u64,
         #[builder(default = DEFAULT_MAX_NULL_RETRIES)] max_null_retries: u64,
         #[builder(default = DEFAULT_RETRY_AFTER)] retry_after: Duration,
+        request_deadline: Option<Duration>,
         #[builder(default)] dispatch: Dispatch,
         #[builder(default)] dedup: bool,
     ) -> Result<Self, BuildError> {
@@ -119,6 +150,7 @@ impl Pipeline {
                 max_attempt: max_attempt as usize,
                 max_null_retries,
                 retry_after,
+                request_deadline,
                 dispatch,
             }),
             flights: dedup.then(SingleFlight::default),
@@ -206,9 +238,15 @@ async fn run(
 ) -> Reply {
     let method = method_label(&body);
     let is_write = is_write_method(method);
+    let deadline = core
+        .request_deadline
+        .and_then(|limit| Deadline::new(received_at, limit));
     let finished = match core.dispatch {
-        Dispatch::Hedged if !is_write => core.race(&ranking, &body, method).await,
-        _ => core.walk(&ranking, &body, method, !is_write).await,
+        Dispatch::Hedged if !is_write => core.race(&ranking, &body, method, deadline).await,
+        _ => {
+            core.walk(&ranking, &body, method, !is_write, deadline)
+                .await
+        }
     };
     core.observer.record_request(
         method,
@@ -239,6 +277,7 @@ impl Core {
         body: &Bytes,
         method: &str,
         retry: bool,
+        deadline: Option<Deadline>,
     ) -> Finished<'c> {
         let hedge =
             (self.dispatch == Dispatch::Hedged).then_some(HedgeSnapshot { started: 0, won: 0 });
@@ -249,9 +288,15 @@ impl Core {
         let mut held_null: Option<Answered> = None;
         let mut null_retries = self.max_null_retries;
         let mut after_null = false;
+        let mut expired = None;
 
         for upstream in ranking {
             if tried.len() >= self.max_attempt {
+                break;
+            }
+            expired =
+                deadline.filter(|deadline| deadline.passed_by(tokio::time::Instant::now() + wait));
+            if expired.is_some() {
                 break;
             }
             if held_null.is_some() {
@@ -275,6 +320,7 @@ impl Core {
                 method,
                 tried.len() as u64,
                 false,
+                deadline.map(|deadline| deadline.at),
             )
             .await
             {
@@ -292,11 +338,14 @@ impl Core {
                         };
                     }
                     held_null.get_or_insert(answered);
+                    wait = Duration::ZERO;
                 }
                 Err(failure) => {
                     after_null = false;
                     let not_found = failure.is_method_not_found();
-                    let advances = not_found || (retry && failure.is_retryable());
+                    let retryable = failure.is_retryable();
+                    let advances = not_found || (retry && retryable);
+                    expired = deadline.filter(|deadline| retryable && deadline.passed());
                     keep_failure(&mut last_failure, failure);
                     if !advances {
                         break;
@@ -311,8 +360,12 @@ impl Core {
         }
 
         Finished {
-            result: held_null
-                .ok_or_else(|| last_failure.map_or(Failure::NoUpstream, Failure::Call)),
+            result: held_null.ok_or_else(|| {
+                expired
+                    .map(|deadline| deadline.error())
+                    .or(last_failure.map(Failure::Call))
+                    .unwrap_or(Failure::NoUpstream)
+            }),
             tried,
             hedge,
         }
@@ -323,11 +376,13 @@ impl Core {
         ranking: &'c [Arc<Upstream>],
         body: &Bytes,
         method: &str,
+        deadline: Option<Deadline>,
     ) -> Finished<'c> {
         let raced = race(
             ranking,
             self.max_attempt,
             self.max_null_retries,
+            deadline,
             |reply| self.is_retried_null(method, reply),
             |upstream, start| {
                 let hedge = match start.cause {
@@ -352,6 +407,7 @@ impl Core {
                     method,
                     start.index as u64 + 1,
                     hedge,
+                    deadline.map(|deadline| deadline.at),
                 )
             },
         )
@@ -414,9 +470,13 @@ fn finish(finished: Finished<'_>, received_at: Instant) -> Reply {
         }
         Err(failure) => {
             let error = failure.to_string();
+            let event = match failure {
+                Failure::DeadlineExpired { .. } => "deadline_expired",
+                _ => "retries_exhausted",
+            };
 
             error!(
-                event = "retries_exhausted",
+                event,
                 attempts = tried.len(),
                 tried = ?tried,
                 duration_ms = elapsed_ms(received_at),

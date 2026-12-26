@@ -31,6 +31,7 @@ pub fn test_proxy() -> ProxySettings {
         max_null_retries: 1,
         retry_after_in_millis: 1000,
         rpc_timeout_in_millis: 1000,
+        request_deadline_in_millis: None,
         max_response_bytes: 10 * 1024 * 1024,
         hedge: HedgeSettings {
             enabled: false,

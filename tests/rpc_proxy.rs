@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 use reqwest::StatusCode;
+use rpc_plus_plus::config::{Settings, UpstreamSettings};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -337,20 +338,21 @@ async fn ask(upstreams: &[&wiremock::MockServer], hedge: bool, method: &str) -> 
     ask_with_null_retries(upstreams, hedge, method, 1).await
 }
 
+fn labelled(upstreams: &[&wiremock::MockServer]) -> Vec<UpstreamSettings> {
+    ["one", "two", "three"]
+        .iter()
+        .zip(upstreams)
+        .map(|(label, upstream)| rpc(label, upstream.uri()))
+        .collect()
+}
+
 async fn ask_with_null_retries(
     upstreams: &[&wiremock::MockServer],
     hedge: bool,
     method: &str,
     max_null_retries: u64,
 ) -> Value {
-    let labels = ["one", "two", "three"];
-    let mut settings = test_settings(
-        labels
-            .iter()
-            .zip(upstreams)
-            .map(|(label, upstream)| rpc(label, upstream.uri()))
-            .collect(),
-    );
+    let mut settings = test_settings(labelled(upstreams));
     settings.application.proxy.max_attempt = 3;
     settings.application.proxy.max_null_retries = max_null_retries;
     settings.application.proxy.retry_after_in_millis = 0;
@@ -893,4 +895,178 @@ async fn least_latency_routes_away_from_an_upstream_that_slows_down() {
 
     shutdown.cancel();
     tasks.join_all().await;
+}
+
+const STALLED: Duration = Duration::from_secs(2);
+const DEADLINE: Duration = Duration::from_millis(300);
+
+async fn stalled() -> wiremock::MockServer {
+    mock_rpc_server::slow("0xa", STALLED).await
+}
+
+fn deadline_settings(
+    upstreams: &[&wiremock::MockServer],
+    hedge: bool,
+    deadline: Duration,
+) -> Settings {
+    let mut settings = test_settings(labelled(upstreams));
+    settings.application.proxy.request_deadline_in_millis = Some(deadline.as_millis() as u64);
+    settings.application.proxy.retry_after_in_millis = 0;
+    settings.application.proxy.hedge.enabled = hedge;
+    settings.application.proxy.hedge.after_in_millis = 50;
+    settings
+}
+
+async fn timed_post(addr: &str, request: Value) -> (Value, Duration) {
+    let client = reqwest::Client::new();
+    let started_at = Instant::now();
+    let body = post(&client, addr, request).await;
+    (body, started_at.elapsed())
+}
+
+fn assert_deadline_expired(body: &Value, deadline: Duration) {
+    assert_eq!(body["error"]["code"], -32603, "got {body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    let expired = format!("deadline of {} ms expired", deadline.as_millis());
+    assert!(message.contains(&expired), "got {message:?}");
+}
+
+#[tokio::test]
+async fn slow_upstreams_end_at_the_request_deadline() {
+    for hedge in [false, true] {
+        let first = stalled().await;
+        let second = stalled().await;
+        let addr = spawn_app(deadline_settings(&[&first, &second], hedge, DEADLINE)).await;
+
+        let (body, elapsed) = timed_post(&addr, block_number(json!(1))).await;
+
+        assert_deadline_expired(&body, DEADLINE);
+        assert!(elapsed >= DEADLINE, "hedge {hedge}: {elapsed:?}");
+        assert!(elapsed < STALLED / 2, "hedge {hedge}: {elapsed:?}");
+        assert_eq!(hits(&first).await, 1);
+        assert_eq!(hits(&second).await, usize::from(hedge));
+    }
+}
+
+#[tokio::test]
+async fn the_last_attempt_is_clipped_to_the_request_deadline() {
+    const RPC_TIMEOUT: Duration = Duration::from_millis(400);
+    const DEADLINE: Duration = Duration::from_millis(500);
+    let first = stalled().await;
+    let second = stalled().await;
+    let third = mock_rpc_server::ok("0xc").await;
+    let mut settings = deadline_settings(&[&first, &second, &third], false, DEADLINE);
+    settings.application.proxy.rpc_timeout_in_millis = RPC_TIMEOUT.as_millis() as u64;
+    let addr = spawn_app(settings).await;
+
+    let (body, elapsed) = timed_post(&addr, block_number(json!(1))).await;
+
+    assert_deadline_expired(&body, DEADLINE);
+    assert!(elapsed >= DEADLINE, "{elapsed:?}");
+    assert!(elapsed < RPC_TIMEOUT * 2, "{elapsed:?}");
+    assert_eq!(hits(&first).await, 1);
+    assert_eq!(hits(&second).await, 1);
+    assert_eq!(hits(&third).await, 0);
+}
+
+#[tokio::test]
+async fn a_retry_wait_past_the_request_deadline_is_never_started() {
+    const DEADLINE: Duration = Duration::from_secs(1);
+    let down = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+    let live = mock_rpc_server::ok("0xb").await;
+    let mut settings = deadline_settings(&[&down, &live], false, DEADLINE);
+    settings.application.proxy.retry_after_in_millis = 5000;
+    let addr = spawn_app(settings).await;
+
+    let (body, elapsed) = timed_post(&addr, block_number(json!(1))).await;
+
+    assert_deadline_expired(&body, DEADLINE);
+    assert!(elapsed < DEADLINE, "{elapsed:?}");
+    assert_eq!(hits(&down).await, 1);
+    assert_eq!(hits(&live).await, 0);
+}
+
+#[tokio::test]
+async fn a_retry_wait_inside_the_request_deadline_still_retries() {
+    const RETRY_AFTER: Duration = Duration::from_millis(100);
+    let down = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+    let live = mock_rpc_server::ok("0xb").await;
+    let mut settings = deadline_settings(&[&down, &live], false, STALLED);
+    settings.application.proxy.retry_after_in_millis = RETRY_AFTER.as_millis() as u64;
+    let addr = spawn_app(settings).await;
+
+    let (body, elapsed) = timed_post(&addr, block_number(json!(1))).await;
+
+    assert_eq!(body["result"], "0xb");
+    assert!(elapsed >= RETRY_AFTER, "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn a_held_null_is_returned_at_the_request_deadline() {
+    for hedge in [false, true] {
+        let lagging = null().await;
+        let slow = stalled().await;
+        let addr = spawn_app(deadline_settings(&[&lagging, &slow], hedge, DEADLINE)).await;
+
+        let (body, elapsed) = timed_post(&addr, receipt(1)).await;
+
+        assert_null_result(&body);
+        assert!(elapsed >= DEADLINE, "hedge {hedge}: {elapsed:?}");
+        assert!(elapsed < STALLED / 2, "hedge {hedge}: {elapsed:?}");
+        assert_eq!(hits(&slow).await, 1, "hedge {hedge}");
+    }
+}
+
+#[tokio::test]
+async fn a_slow_write_ends_at_the_request_deadline_on_one_upstream() {
+    for hedge in [false, true] {
+        let slow = stalled().await;
+        let live = mock_rpc_server::ok("0xb").await;
+        let addr = spawn_app(deadline_settings(&[&slow, &live], hedge, DEADLINE)).await;
+
+        let send = json!({"jsonrpc":"2.0","id":1,"method":SEND_RAW,"params":["0x00"]});
+        let (body, elapsed) = timed_post(&addr, send).await;
+
+        assert_deadline_expired(&body, DEADLINE);
+        assert!(elapsed >= DEADLINE, "hedge {hedge}: {elapsed:?}");
+        assert!(elapsed < STALLED / 2, "hedge {hedge}: {elapsed:?}");
+        assert_eq!(hits(&slow).await, 1);
+        assert_eq!(hits(&live).await, 0, "hedge {hedge}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_inside_the_request_deadline_is_returned() {
+    for hedge in [false, true] {
+        let first = mock_rpc_server::slow("0xa", Duration::from_millis(100)).await;
+        let second = mock_rpc_server::slow("0xa", Duration::from_millis(100)).await;
+        let addr = spawn_app(deadline_settings(&[&first, &second], hedge, STALLED)).await;
+
+        let body = post(&reqwest::Client::new(), &addr, block_number(json!(1))).await;
+
+        assert_eq!(body, json!({"jsonrpc":"2.0","id":1,"result":"0xa"}));
+        assert_eq!(hits(&second).await, usize::from(hedge));
+    }
+}
+
+#[tokio::test]
+async fn a_follower_shares_the_leaders_request_deadline() {
+    const DEADLINE: Duration = Duration::from_millis(900);
+    let slow = stalled().await;
+    let mut settings = deadline_settings(&[&slow], false, DEADLINE);
+    settings.application.proxy.dedup.enabled = true;
+    let addr = spawn_app(settings).await;
+
+    let leader = timed_post(&addr, block_number(json!(1)));
+    let follower = async {
+        tokio::time::sleep(DEADLINE / 3).await;
+        timed_post(&addr, block_number(json!(2))).await
+    };
+    let ((led, _), (followed, waited)) = tokio::join!(leader, follower);
+
+    assert_deadline_expired(&led, DEADLINE);
+    assert_deadline_expired(&followed, DEADLINE);
+    assert!(waited < DEADLINE, "{waited:?}");
+    assert_eq!(hits(&slow).await, 1);
+    assert_eq!((&led["id"], &followed["id"]), (&Value::Null, &json!(2)));
 }

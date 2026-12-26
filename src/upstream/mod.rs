@@ -136,27 +136,39 @@ impl Upstream {
         self.hedge_after
     }
 
-    async fn send(&self, body: &Bytes) -> Result<reqwest::Response, reqwest::Error> {
+    async fn send(
+        &self,
+        body: &Bytes,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let timeout = deadline.map_or(self.timeout, |deadline| {
+            self.timeout
+                .min(deadline.saturating_duration_since(tokio::time::Instant::now()))
+        });
         self.http
             .post(&self.url)
             .header(header::CONTENT_TYPE, mime::APPLICATION_JSON.to_string())
             .body(body.to_owned())
-            .timeout(self.timeout)
+            .timeout(timeout)
             .send()
             .await
     }
 
-    pub async fn call(&self, body: &Bytes) -> CallResult {
+    pub async fn call(&self, body: &Bytes, deadline: Option<tokio::time::Instant>) -> CallResult {
         let attempt_start = Instant::now();
-        let result = self.call_inner(body).await;
+        let result = self.call_inner(body, deadline).await;
         CallResult {
             result,
             duration: attempt_start.elapsed(),
         }
     }
 
-    async fn call_inner(&self, body: &Bytes) -> Result<CallOutcome, CallError> {
-        let mut res = self.send(body).await.map_err(|err| {
+    async fn call_inner(
+        &self,
+        body: &Bytes,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<CallOutcome, CallError> {
+        let mut res = self.send(body, deadline).await.map_err(|err| {
             let error = error_chain(err);
             CallError::Unreachable { error }
         })?;
@@ -261,6 +273,7 @@ mod tests {
             max_null_retries: 1,
             retry_after_in_millis: 1000,
             rpc_timeout_in_millis: 3000,
+            request_deadline_in_millis: None,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             hedge: HedgeSettings {
                 enabled: true,
@@ -315,7 +328,33 @@ mod tests {
             .build()
             .unwrap();
 
-        upstream.call(&Bytes::from_static(b"{}")).await
+        upstream.call(&Bytes::from_static(b"{}"), None).await
+    }
+
+    #[tokio::test]
+    async fn a_deadline_cuts_the_call_short_of_its_timeout() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_delay(Duration::from_millis(2000)),
+            )
+            .mount(&server)
+            .await;
+        let upstream = Upstream::builder()
+            .label("one")
+            .url(server.uri())
+            .http(Client::new())
+            .build()
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
+
+        let call = upstream
+            .call(&Bytes::from_static(b"{}"), Some(deadline))
+            .await;
+
+        assert!(matches!(call.result, Err(CallError::Unreachable { .. })));
+        assert!(tokio::time::Instant::now() >= deadline);
+        assert!(call.duration < Duration::from_millis(1000));
     }
 
     #[tokio::test]

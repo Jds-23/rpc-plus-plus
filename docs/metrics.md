@@ -20,6 +20,8 @@ Every series carries the `chain` label, set to the chain's configured name.
 
 A rejected batch counts in no metric.
 
+An upstream call that `request_deadline_in_millis` cuts off counts as `unreachable` in `rpc_attempts_total`, or as `read_failed` if the response had started. It does not count as `abandoned`. A request that ends with the deadline error counts as `failed` in `rpc_requests_total`.
+
 The `method` label is one of the known read and send methods, or `other` for any other method. The label set therefore cannot grow with what callers send. A method appears on `/metrics` only after a request for it has run.
 
 More than one attempt in `rpc_request_attempts` means a failover, a hedge, a retry after a `null` result, or a mix of them. To count failovers alone, use `rpc_failovers_total`.
