@@ -52,6 +52,7 @@ pub(super) async fn try_once(
     method: &str,
     attempt: u64,
     hedge: bool,
+    deadline: Option<Instant>,
 ) -> Result<Reply, CallError> {
     let id = upstream.id();
     debug!(
@@ -62,7 +63,7 @@ pub(super) async fn try_once(
         hedge,
     );
     let in_flight = Attempt::start(observer, id, hedge);
-    let call = upstream.call(body).await;
+    let call = upstream.call(body, deadline).await;
     in_flight.finish(call.record());
     let duration = call.duration.as_millis() as u64;
     match call.result {

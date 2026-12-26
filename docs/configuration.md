@@ -15,6 +15,7 @@ application:
     max_null_retries: 1
     retry_after_in_millis: 0
     rpc_timeout_in_millis: 3000
+    # request_deadline_in_millis: 10000  # optional, no default
     max_response_bytes: 10485760
     hedge:
       enabled: false
@@ -66,11 +67,23 @@ chains:                       # required, at least one
 - The proxy does not wait `retry_after_in_millis` after a `null`.
 - With hedging on, a `null` does not end the race. The proxy waits for the calls that are already running.
 
-A `null` for a pending transaction now costs one extra upstream call, and the caller waits for that second answer. If the second upstream is slow, the wait can last up to `rpc_timeout_in_millis`.
+A `null` for a pending transaction now costs one extra upstream call, and the caller waits for that second answer. If the second upstream is slow, the wait can last up to `rpc_timeout_in_millis`, or until the request deadline if that comes first.
 
 `retry_after_in_millis` is the wait before the proxy retries a read on the next upstream, in milliseconds. The default is `0`, which retries at once. The next upstream is a different provider, so a wait rarely helps it answer. The proxy does not wait after a `-32601` (method not found) error, after a `null` that `max_null_retries` covers, or when hedging is on.
 
 `rpc_timeout_in_millis` is how long the proxy waits for one upstream call, in milliseconds. The value must be at least 1. The `LEAST_LATENCY` decider also scores a failed call as this long.
+
+`request_deadline_in_millis` is the longest time that one request can take, in milliseconds, measured from when the proxy receives it. Every upstream call, retry wait, hedge, and `null` retry counts against it. It applies to writes too. There is no default, so a request has no deadline unless you set one. The value must be at least 1. A chain can replace the value, but it can't turn off a deadline that `application.proxy` sets.
+
+- When the deadline expires, the caller gets HTTP `200` with JSON-RPC error `-32603` and a message such as `request deadline of 500 ms expired`.
+- If an upstream already answered with a `null` that `max_null_retries` covers, the caller gets that `null` instead. With hedging on, if an upstream already returned an error that is not retryable, the caller gets that error instead.
+- The proxy cuts the timeout of each upstream call to the time left. If a retry wait would reach the deadline, the proxy does not start it and returns the deadline error at once.
+- The proxy logs `deadline_expired` at the error level in place of `retries_exhausted`, with `attempts`, `tried`, `duration_ms`, and `error`.
+- A call that the deadline cuts off counts as a failed call in the metrics and the deciders, so an upstream that hangs still loses rank.
+
+With hedging off, set the deadline higher than `rpc_timeout_in_millis`. Otherwise, one upstream that hangs can use the whole request, and no second upstream gets a turn. Leave enough time for the second call to finish, because a healthy upstream that gets only a few milliseconds also counts as failed.
+
+A write that hits the deadline may still have reached the upstream. The same is true of a write that hits `rpc_timeout_in_millis`.
 
 `max_response_bytes` is the largest upstream response the proxy reads. The default is 10 MiB. A larger response fails the call as `read_failed`, and the proxy tries the next upstream if the call is a read. The value must be at least 1.
 
@@ -84,7 +97,9 @@ When `enabled` is `true`, the proxy sends a read to the next upstream in the ran
 
 When `enabled` is `true`, concurrent requests with the same `method` and `params` share one upstream call. Each caller gets a response with its own `id`. The proxy coalesces only idempotent reads. Writes, notifications, and unknown methods always make their own call.
 
-Dedup is not a cache. A request that arrives after the shared call has finished makes a new call. Hedging and dedup work together. Each coalesced request logs a `request_coalesced` line with the `leader_request_id` of the request whose upstream attempts it shared. Design: [v0.4-DEDUP.md](design/v0.4-DEDUP.md).
+Dedup is not a cache. A request that arrives after the shared call has finished makes a new call. Hedging and dedup work together. Each coalesced request logs a `request_coalesced` line with the `leader_request_id` of the request whose upstream attempts it shared.
+
+A coalesced request also shares a deadline error. The shared call started earlier, so the error can arrive before the coalesced request has used its own `request_deadline_in_millis`. The caller can retry. Design: [v0.4-DEDUP.md](design/v0.4-DEDUP.md).
 
 ## `application.cors`
 
@@ -112,7 +127,7 @@ A chain name can contain only ASCII letters, digits, `-`, `_`, and `.`. The prox
 
 `decider` is optional. It replaces the top-level `decider` for this chain.
 
-`proxy` is optional. Each field that it sets replaces the same field of `application.proxy`, and each field that it leaves out keeps the `application.proxy` value. The fields are `max_attempt`, `max_null_retries`, `retry_after_in_millis`, `rpc_timeout_in_millis`, `max_response_bytes`, `hedge.enabled`, `hedge.after_in_millis`, and `dedup.enabled`. For example, a chain that sets only `hedge.enabled: true` keeps the default `hedge.after_in_millis`.
+`proxy` is optional. Each field that it sets replaces the same field of `application.proxy`, and each field that it leaves out keeps the `application.proxy` value. The fields are `max_attempt`, `max_null_retries`, `retry_after_in_millis`, `rpc_timeout_in_millis`, `request_deadline_in_millis`, `max_response_bytes`, `hedge.enabled`, `hedge.after_in_millis`, and `dedup.enabled`. For example, a chain that sets only `hedge.enabled: true` keeps the default `hedge.after_in_millis`.
 
 The proxy rejects these `chains` settings at startup:
 
@@ -120,7 +135,7 @@ The proxy rejects these `chains` settings at startup:
 - A chain name that is empty, contains any other character, or is all digits.
 - A chain without `chain_id`.
 - Two chains with the same `chain_id`.
-- A chain whose `hedge.after_in_millis` is 0 after the merge.
+- A chain whose `hedge.after_in_millis` or `request_deadline_in_millis` is 0 after the merge.
 
 ### `chains.<name>.upstreams`
 

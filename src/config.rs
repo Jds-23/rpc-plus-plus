@@ -27,6 +27,7 @@ pub struct ProxySettings {
     pub max_null_retries: u64,
     pub retry_after_in_millis: u64,
     pub rpc_timeout_in_millis: u64,
+    pub request_deadline_in_millis: Option<u64>,
     pub max_response_bytes: u64,
     pub hedge: HedgeSettings,
     pub dedup: DedupSettings,
@@ -86,6 +87,7 @@ struct ProxyOverrides {
     max_null_retries: Option<u64>,
     retry_after_in_millis: Option<u64>,
     rpc_timeout_in_millis: Option<u64>,
+    request_deadline_in_millis: Option<u64>,
     max_response_bytes: Option<u64>,
     retry_after_in_secs: Option<serde::de::IgnoredAny>,
     rpc_timeout_in_secs: Option<serde::de::IgnoredAny>,
@@ -127,6 +129,9 @@ impl ProxyOverrides {
             rpc_timeout_in_millis: self
                 .rpc_timeout_in_millis
                 .unwrap_or(default.rpc_timeout_in_millis),
+            request_deadline_in_millis: self
+                .request_deadline_in_millis
+                .or(default.request_deadline_in_millis),
             max_response_bytes: self
                 .max_response_bytes
                 .unwrap_or(default.max_response_bytes),
@@ -214,6 +219,8 @@ pub enum SettingsError {
     DuplicateUrl { first: String, second: String },
     #[error("hedge.after_in_millis must be at least 1")]
     ZeroHedgeAfter,
+    #[error("request_deadline_in_millis must be at least 1")]
+    ZeroRequestDeadline,
     #[error("upstream {label} has hedge_after_in_millis 0, must be at least 1")]
     ZeroUpstreamHedgeAfter { label: String },
     #[error("cors origin {origin:?} {reason}")]
@@ -386,6 +393,9 @@ fn validate_settings(settings: &Settings) -> Result<(), SettingsError> {
     if settings.application.proxy.hedge.after_in_millis == 0 {
         return Err(SettingsError::ZeroHedgeAfter);
     }
+    if settings.application.proxy.request_deadline_in_millis == Some(0) {
+        return Err(SettingsError::ZeroRequestDeadline);
+    }
 
     validate_cors(&settings.application.cors)?;
 
@@ -436,6 +446,9 @@ fn validate_chain(chain: &ChainSettings) -> Result<(), SettingsError> {
     let proxy = &chain.proxy;
     if proxy.hedge.after_in_millis == 0 {
         return Err(SettingsError::ZeroHedgeAfter);
+    }
+    if proxy.request_deadline_in_millis == Some(0) {
+        return Err(SettingsError::ZeroRequestDeadline);
     }
     let rpc_timeout_in_millis = proxy.rpc_timeout_in_millis;
 
@@ -631,6 +644,7 @@ application:
             settings.application.proxy.max_response_bytes,
             10 * 1024 * 1024
         );
+        assert_eq!(settings.application.proxy.request_deadline_in_millis, None);
         assert_eq!(settings.application.proxy.retry_after_in_millis, 0);
         assert_eq!(settings.chains[0].decider, DeciderKind::RoundRobin);
         assert!(!settings.application.proxy.hedge.enabled);
@@ -676,6 +690,28 @@ application:
         let error = rejection(&yaml, &[]);
 
         assert!(matches!(error, SettingsError::ZeroHedgeAfter), "{error}");
+    }
+
+    #[test]
+    fn the_request_deadline_is_read_from_the_proxy_block() {
+        let yaml = format!("{MINIMAL}  proxy:\n    request_deadline_in_millis: 500\n");
+        let settings = parse(&yaml).expect("the config should load");
+
+        assert_eq!(
+            settings.application.proxy.request_deadline_in_millis,
+            Some(500)
+        );
+    }
+
+    #[test]
+    fn a_zero_request_deadline_is_an_error() {
+        let yaml = format!("{MINIMAL}  proxy:\n    request_deadline_in_millis: 0\n");
+        let error = rejection(&yaml, &[]);
+
+        assert!(
+            matches!(error, SettingsError::ZeroRequestDeadline),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1090,6 +1126,7 @@ application:
   proxy:
     max_attempt: 4
     max_null_retries: 2
+    request_deadline_in_millis: 5000
     hedge:
       after_in_millis: 300
 chains:
@@ -1106,6 +1143,7 @@ chains:
     proxy:
       max_attempt: 2
       max_null_retries: 0
+      request_deadline_in_millis: 500
       hedge:
         enabled: true
       dedup:
@@ -1154,6 +1192,7 @@ chains:
         assert_eq!(ethereum.decider, DeciderKind::RoundRobin);
         assert_eq!(ethereum.proxy.max_attempt, 4);
         assert_eq!(ethereum.proxy.max_null_retries, 2);
+        assert_eq!(ethereum.proxy.request_deadline_in_millis, Some(5000));
         assert_eq!(ethereum.proxy.hedge.after_in_millis, 300);
         assert!(!ethereum.proxy.hedge.enabled);
         assert!(!ethereum.proxy.dedup.enabled);
@@ -1168,6 +1207,7 @@ chains:
         assert_eq!(unichain.decider, DeciderKind::LeastLatency);
         assert_eq!(unichain.proxy.max_attempt, 2);
         assert_eq!(unichain.proxy.max_null_retries, 0);
+        assert_eq!(unichain.proxy.request_deadline_in_millis, Some(500));
         assert!(unichain.proxy.hedge.enabled);
         assert_eq!(unichain.proxy.hedge.after_in_millis, 300);
         assert!(unichain.proxy.dedup.enabled);
@@ -1272,6 +1312,22 @@ chains:
                 &error,
                 SettingsError::InChain { chain, source }
                     if chain == "ethereum" && matches!(**source, SettingsError::ZeroHedgeAfter)
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_zero_chain_request_deadline_is_an_error() {
+        let error = chain_rejection(
+            "  ethereum:\n    chain_id: 1\n    proxy:\n      request_deadline_in_millis: 0\n    upstreams:\n      - label: one\n        url: http://127.0.0.1:9001\n",
+        );
+
+        assert!(
+            matches!(
+                &error,
+                SettingsError::InChain { chain, source }
+                    if chain == "ethereum" && matches!(**source, SettingsError::ZeroRequestDeadline)
             ),
             "{error}"
         );

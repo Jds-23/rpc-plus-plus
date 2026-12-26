@@ -6,7 +6,7 @@ use tracing::debug;
 
 use crate::{
     observer::snapshot::HedgeSnapshot,
-    proxy::{Failure, keep_failure},
+    proxy::{Deadline, Failure, keep_failure},
     upstream::{Upstream, call::CallError},
 };
 
@@ -39,6 +39,7 @@ pub(super) async fn race<'a, T, F, Fut>(
     ranking: &'a [Arc<Upstream>],
     max_attempt: usize,
     mut null_retries: u64,
+    deadline: Option<Deadline>,
     is_null: impl Fn(&T) -> bool,
     mut call: F,
 ) -> Raced<'a, T>
@@ -47,6 +48,7 @@ where
     Fut: Future<Output = Result<T, CallError>>,
 {
     let limit = ranking.len().min(max_attempt);
+    let expired = || deadline.filter(Deadline::passed);
     let launch = |call: &mut F, index: usize, cause: Cause<'a>| {
         let pending = call(&ranking[index], Start { index, cause });
         async move { (index, cause, pending.await) }
@@ -60,19 +62,28 @@ where
     let mut last_failure = None;
     let mut final_failure = None;
 
-    if limit > 0 {
+    if limit > 0 && expired().is_none() {
         inflight.push(launch(&mut call, 0, Cause::First));
         next = 1;
     }
 
     let result = loop {
-        let more =
-            next < limit && final_failure.is_none() && (held_null.is_none() || null_retries > 0);
+        let more = next < limit
+            && final_failure.is_none()
+            && (held_null.is_none() || null_retries > 0)
+            && expired().is_none();
         if inflight.is_empty() && !more {
-            let failure = final_failure.or(last_failure);
-            break held_null.ok_or_else(|| failure.map_or(Failure::NoUpstream, Failure::Call));
+            break held_null.ok_or_else(|| {
+                final_failure
+                    .map(Failure::Call)
+                    .or_else(|| expired().map(|deadline| deadline.error()))
+                    .or(last_failure.map(Failure::Call))
+                    .unwrap_or(Failure::NoUpstream)
+            });
         }
         let hedge_after = ranking[next - 1].hedge_after();
+        let hedge_at = last_start + hedge_after;
+        let hedges = more && deadline.is_none_or(|deadline| !deadline.passed_by(hedge_at));
 
         let cause = tokio::select! {
             biased;
@@ -99,7 +110,13 @@ where
                     Some(Cause::Failover { from: ranking[index].as_ref() })
                 }
             },
-            _ = tokio::time::sleep_until(last_start + hedge_after), if more => {
+            _ = tokio::time::sleep_until(hedge_at), if hedges => {
+                Some(Cause::Hedge { overtaken: ranking[next - 1].as_ref() })
+            }
+        };
+
+        if let Some(cause) = cause.filter(|_| more && expired().is_none()) {
+            if let Cause::Hedge { .. } = cause {
                 debug!(
                     event = "hedge_started",
                     attempt = next + 1,
@@ -107,11 +124,7 @@ where
                     after_ms = hedge_after.as_millis() as u64,
                 );
                 hedge.started += 1;
-                Some(Cause::Hedge { overtaken: ranking[next - 1].as_ref() })
             }
-        };
-
-        if let Some(cause) = cause.filter(|_| more) {
             null_retries -= u64::from(held_null.is_some());
             inflight.push(launch(&mut call, next, cause));
             next += 1;
@@ -163,9 +176,16 @@ mod tests {
     }
 
     impl Fake {
-        async fn call(&self) -> Result<&'static str, CallError> {
+        async fn call(&self, deadline: Option<Deadline>) -> Result<&'static str, CallError> {
             self.entered.set(self.entered.get() + 1);
-            tokio::time::sleep(self.latency).await;
+            let answered_at = Instant::now() + self.latency;
+            if let Some(deadline) = deadline.filter(|deadline| deadline.at < answered_at) {
+                tokio::time::sleep_until(deadline.at).await;
+                return Err(CallError::Unreachable {
+                    error: "timed out".to_string(),
+                });
+            }
+            tokio::time::sleep_until(answered_at).await;
             self.finished.set(self.finished.get() + 1);
             match self.verdict {
                 Verdict::Succeeds | Verdict::Null => Ok(self.name),
@@ -228,6 +248,29 @@ mod tests {
         max_attempt: usize,
         null_retries: u64,
     ) -> Raced<'a, &'static str> {
+        run_until(ranking, fakes, max_attempt, null_retries, None).await
+    }
+
+    async fn run_with_deadline<'a>(
+        ranking: &'a [Arc<Upstream>],
+        fakes: &[Fake],
+        limit: u64,
+    ) -> Raced<'a, &'static str> {
+        let limit = Duration::from_millis(limit);
+        let deadline = Deadline {
+            at: Instant::now() + limit,
+            limit,
+        };
+        run_until(ranking, fakes, 3, 1, Some(deadline)).await
+    }
+
+    async fn run_until<'a>(
+        ranking: &'a [Arc<Upstream>],
+        fakes: &[Fake],
+        max_attempt: usize,
+        null_retries: u64,
+        deadline: Option<Deadline>,
+    ) -> Raced<'a, &'static str> {
         let fake = |name: &str| {
             let fake = fakes.iter().find(|fake| fake.name == name);
             fake.expect("every upstream has a fake")
@@ -236,8 +279,9 @@ mod tests {
             ranking,
             max_attempt,
             null_retries,
+            deadline,
             |answer: &&'static str| matches!(fake(answer).verdict, Verdict::Null),
-            |upstream, _| fake(upstream.id().as_str()).call(),
+            |upstream, _| fake(upstream.id().as_str()).call(deadline),
         )
         .await
     }
@@ -299,6 +343,7 @@ mod tests {
             &ranking,
             3,
             1,
+            None,
             |_| false,
             |upstream, start| {
                 causes.borrow_mut().push(match start.cause {
@@ -310,7 +355,7 @@ mod tests {
                 let fake = fakes
                     .iter()
                     .find(|fake| fake.name == upstream.id().as_str());
-                fake.expect("every upstream has a fake").call()
+                fake.expect("every upstream has a fake").call(None)
             },
         )
         .await;
@@ -674,6 +719,85 @@ mod tests {
             assert_eq!(out.hedge.started, 1);
             assert_eq!(out.hedge.won, won);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_slow_calls_end_at_the_deadline() {
+        let (ranking, fakes) = ranking(&[(500, Verdict::Succeeds), (500, Verdict::Succeeds)], 50);
+        let started = Instant::now();
+
+        let out = run_with_deadline(&ranking, &fakes, 100).await;
+
+        assert_eq!(
+            answer(&out),
+            Err("request deadline of 100 ms expired".to_string())
+        );
+        assert_eq!(started.elapsed(), Duration::from_millis(100));
+        assert_eq!(out.started, 2);
+        assert_eq!(out.hedge.started, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_hedge_starts_at_or_after_the_deadline() {
+        for limit in [40, 50] {
+            let (ranking, fakes) =
+                ranking(&[(500, Verdict::Succeeds), (10, Verdict::Succeeds)], 50);
+            let started = Instant::now();
+
+            let out = run_with_deadline(&ranking, &fakes, limit).await;
+
+            assert!(matches!(out.result, Err(Failure::DeadlineExpired { .. })));
+            assert_eq!(started.elapsed(), Duration::from_millis(limit));
+            assert_eq!(out.hedge.started, 0);
+            assert_eq!(fakes[1].entered.get(), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_null_beats_the_deadline() {
+        let (ranking, fakes) = ranking(&[(5, Verdict::Null), (500, Verdict::Succeeds)], 50);
+        let started = Instant::now();
+
+        let out = run_with_deadline(&ranking, &fakes, 100).await;
+
+        assert_eq!(answer(&out), Ok("first"));
+        assert_eq!(started.elapsed(), Duration::from_millis(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_final_error_beats_the_deadline() {
+        let (ranking, fakes) = ranking(&[(500, Verdict::Succeeds), (10, Verdict::Final)], 50);
+        let started = Instant::now();
+
+        let out = run_with_deadline(&ranking, &fakes, 100).await;
+
+        assert!(matches!(
+            out.result,
+            Err(Failure::Call(CallError::RpcError { code: 3, .. }))
+        ));
+        assert_eq!(started.elapsed(), Duration::from_millis(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_at_the_deadline_starts_no_new_call() {
+        let (ranking, fakes) = ranking(&[(40, Verdict::Fails), (10, Verdict::Succeeds)], 50);
+
+        let out = run_with_deadline(&ranking, &fakes, 40).await;
+
+        assert!(matches!(out.result, Err(Failure::DeadlineExpired { .. })));
+        assert_eq!(out.started, 1);
+        assert_eq!(fakes[1].entered.get(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_passed_deadline_starts_nothing() {
+        let (ranking, fakes) = ranking(&[(10, Verdict::Succeeds)], 50);
+
+        let out = run_with_deadline(&ranking, &fakes, 0).await;
+
+        assert!(matches!(out.result, Err(Failure::DeadlineExpired { .. })));
+        assert_eq!(out.started, 0);
+        assert_eq!(fakes[0].entered.get(), 0);
     }
 
     #[tokio::test(start_paused = true)]

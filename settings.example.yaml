@@ -14,6 +14,9 @@ application:
     max_null_retries: 1
     retry_after_in_millis: 0
     rpc_timeout_in_millis: 3000
+    # No default. Limits the whole request, retries and hedges included. Keep it above
+    # rpc_timeout_in_millis so a second upstream gets a turn.
+    # request_deadline_in_millis: 10000
     # Off by default. When on, a second upstream is raced once the first has not
     # answered within after_in_millis.
     # hedge:

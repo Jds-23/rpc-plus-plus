@@ -150,6 +150,7 @@ pub fn build_pipeline(
         .max_attempt(proxy.max_attempt)
         .max_null_retries(proxy.max_null_retries)
         .retry_after(Duration::from_millis(proxy.retry_after_in_millis))
+        .maybe_request_deadline(proxy.request_deadline_in_millis.map(Duration::from_millis))
         .dispatch(dispatch)
         .dedup(proxy.dedup.enabled)
         .build()?)

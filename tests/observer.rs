@@ -233,6 +233,27 @@ async fn an_overtaken_call_is_recorded_as_abandoned_at_the_overtake() {
 }
 
 #[tokio::test]
+async fn an_attempt_clipped_by_the_request_deadline_is_recorded_as_failed() {
+    let slow = mock_rpc_server::slow("0xa", Duration::from_secs(2)).await;
+    let mut settings = settings(vec![rpc("slow", slow.uri())]);
+    settings.application.proxy.request_deadline_in_millis = Some(300);
+    let (ids, observer) = observer(&["slow"]);
+    let addr = spawn_app_with_observer(settings, observer.clone()).await;
+
+    assert_eq!(post(&addr).await.status(), 200);
+
+    let slow = observer.snapshot(&ids[0]).unwrap();
+    assert_eq!(slow.retryable_failures, 1);
+    assert_eq!(slow.abandoned, 0);
+    assert_eq!(slow.success, 0);
+    assert!(
+        (250_000..1_000_000).contains(&slow.duration_micros_total),
+        "{}us",
+        slow.duration_micros_total
+    );
+}
+
+#[tokio::test]
 async fn a_cancelled_hedge_call_leaves_its_upstream_unscored() {
     let first = mock_rpc_server::slow("0xa", Duration::from_millis(150)).await;
     let hedge = mock_rpc_server::slow("0xb", Duration::from_millis(500)).await;
