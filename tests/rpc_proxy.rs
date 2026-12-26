@@ -326,6 +326,151 @@ async fn a_failed_unknown_method_is_not_retried_with_hedging_off() {
     assert_not_retried_with_hedging_off("eth_notARealMethod").await;
 }
 
+const READ: &str = "eth_blockNumber";
+const TRACE: &str = "debug_traceTransaction";
+
+async fn lacking_method() -> wiremock::MockServer {
+    mock_rpc_server::rpc_erroring(-32601, "method not found").await
+}
+
+async fn ask(upstreams: &[&wiremock::MockServer], hedge: bool, method: &str) -> Value {
+    let labels = ["one", "two", "three"];
+    let mut settings = test_settings(
+        labels
+            .iter()
+            .zip(upstreams)
+            .map(|(label, upstream)| rpc(label, upstream.uri()))
+            .collect(),
+    );
+    settings.application.proxy.max_attempt = 3;
+    settings.application.proxy.retry_after_in_millis = 0;
+    settings.application.proxy.hedge.enabled = hedge;
+    settings.application.proxy.hedge.after_in_millis = 5000;
+    let addr = spawn_app(settings).await;
+
+    let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":[]});
+    post(&reqwest::Client::new(), &addr, request).await
+}
+
+fn assert_failed_with_503(body: &Value) {
+    assert_eq!(body["error"]["code"], -32603, "got {body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("503"), "got {message:?}");
+}
+
+#[tokio::test]
+async fn a_missing_method_moves_to_the_next_upstream() {
+    for hedge in [false, true] {
+        for method in [READ, TRACE, SEND_RAW] {
+            let lacking = lacking_method().await;
+            let live = mock_rpc_server::ok("0xb").await;
+
+            let body = ask(&[&lacking, &live], hedge, method).await;
+
+            assert_eq!(body["result"], "0xb", "{method}, hedge {hedge}");
+            assert_eq!(hits(&lacking).await, 1);
+            assert_eq!(hits(&live).await, 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_method_missing_everywhere_returns_the_upstream_error() {
+    for hedge in [false, true] {
+        for method in [READ, TRACE] {
+            let (a, b) = (lacking_method().await, lacking_method().await);
+
+            let body = ask(&[&a, &b], hedge, method).await;
+
+            assert_eq!(body["error"]["code"], -32601, "{method}, hedge {hedge}");
+            assert_eq!(body["error"]["message"], "method not found");
+            assert_eq!((hits(&a).await, hits(&b).await), (1, 1));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_write_that_fails_after_a_missing_method_goes_no_further() {
+    for hedge in [false, true] {
+        for method in [SEND_RAW, TRACE] {
+            let lacking = lacking_method().await;
+            let down = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+            let live = mock_rpc_server::ok("0xc").await;
+
+            let body = ask(&[&lacking, &down, &live], hedge, method).await;
+
+            assert_failed_with_503(&body);
+            assert_eq!(hits(&down).await, 1);
+            assert_eq!(
+                hits(&live).await,
+                0,
+                "{method}, hedge {hedge}: the second send may already have landed"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_missing_method_never_hides_an_outage() {
+    for hedge in [false, true] {
+        for lacking_first in [false, true] {
+            let lacking = lacking_method().await;
+            let down = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+            let upstreams = if lacking_first {
+                [&lacking, &down]
+            } else {
+                [&down, &lacking]
+            };
+
+            let body = ask(&upstreams, hedge, READ).await;
+
+            assert_failed_with_503(&body);
+            assert_eq!((hits(&lacking).await, hits(&down).await), (1, 1));
+        }
+    }
+}
+
+#[tokio::test]
+async fn missing_methods_stop_at_max_attempt() {
+    for method in [READ, TRACE] {
+        let (a, b) = (lacking_method().await, lacking_method().await);
+        let live = mock_rpc_server::ok("0xc").await;
+        let mut settings = test_settings(vec![
+            rpc("one", a.uri()),
+            rpc("two", b.uri()),
+            rpc("three", live.uri()),
+        ]);
+        settings.application.proxy.max_attempt = 2;
+        let addr = spawn_app(settings).await;
+
+        let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":[]});
+        let body = post(&reqwest::Client::new(), &addr, request).await;
+
+        assert_eq!(body["error"]["code"], -32601);
+        assert_eq!(hits(&live).await, 0);
+    }
+}
+
+#[tokio::test]
+async fn only_an_ordinary_failure_waits_retry_after() {
+    const RETRY_AFTER: Duration = Duration::from_millis(1500);
+    let lacking = lacking_method().await;
+    let down = mock_rpc_server::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+
+    for (first, waits) in [(&lacking, false), (&down, true)] {
+        let live = mock_rpc_server::ok("0xb").await;
+        let mut settings = test_settings(vec![rpc("one", first.uri()), rpc("two", live.uri())]);
+        settings.application.proxy.retry_after_in_millis = RETRY_AFTER.as_millis() as u64;
+        let addr = spawn_app(settings).await;
+
+        let started_at = Instant::now();
+        let body = post(&reqwest::Client::new(), &addr, block_number(json!(1))).await;
+
+        assert_eq!(body["result"], "0xb");
+        assert_eq!(started_at.elapsed() >= RETRY_AFTER, waits);
+    }
+}
+
 #[tokio::test]
 async fn a_slow_read_is_hedged() {
     let slow = mock_rpc_server::slow("0xa", std::time::Duration::from_millis(500)).await;

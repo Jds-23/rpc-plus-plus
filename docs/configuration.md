@@ -58,7 +58,7 @@ chains:                       # required, at least one
 
 `max_attempt` is the largest number of upstream calls that one request can make.
 
-`retry_after_in_millis` is the wait before the proxy retries a read on the next upstream, in milliseconds. The default is `0`, which retries at once. The next upstream is a different provider, so a wait rarely helps it answer.
+`retry_after_in_millis` is the wait before the proxy retries a read on the next upstream, in milliseconds. The default is `0`, which retries at once. The next upstream is a different provider, so a wait rarely helps it answer. The proxy does not wait after a `-32601` (method not found) error, or when hedging is on.
 
 `rpc_timeout_in_millis` is how long the proxy waits for one upstream call, in milliseconds. The value must be at least 1. The `LEAST_LATENCY` decider also scores a failed call as this long.
 
@@ -66,7 +66,7 @@ chains:                       # required, at least one
 
 ### `hedge`
 
-When `enabled` is `true`, the proxy sends a read to the next upstream in the ranking after the current upstream has gone `after_in_millis` without an answer. The proxy returns the first answer. The proxy never hedges writes. With hedging on or off, a write goes to the first upstream in the ranking only, and the proxy does not retry it on another upstream. The proxy treats a method that it does not recognize as a write.
+When `enabled` is `true`, the proxy sends a read to the next upstream in the ranking after the current upstream has gone `after_in_millis` without an answer. The proxy returns the first answer. The proxy never hedges writes. With hedging on or off, a write goes to one upstream at a time, and it moves to the next upstream only after a `-32601` (method not found) error, because that upstream never ran it. After any other failure, the proxy does not retry the write. The proxy treats a method that it does not recognize, such as a `debug_` or `trace_` method, as a write.
 
 `after_in_millis` must be at least 1. `chains.<name>.upstreams[].hedge_after_in_millis` overrides it for one upstream and must also be at least 1. Design: [v0.3-HEDGING.md](design/v0.3-HEDGING.md).
 
@@ -145,8 +145,8 @@ At startup, the proxy also reads a `.env` file from the working directory, if th
 | Value | Order |
 |---|---|
 | `ROUND_ROBIN` | Each upstream in turn. |
-| `PREFER_LEAST_ERRORS` | Lowest error rate first, over a rolling window. The ranking rebuilds every 15 seconds and logs a `ranking_rebuilt` line. Design: [v0.2.1-DECIDER.md](design/v0.2.1-DECIDER.md). |
-| `LEAST_LATENCY` | Lowest mean response time first, over a rolling window. A failed call counts as `rpc_timeout_in_millis`. A hedge call that the proxy cancels counts at the time it ran, and it does not lower the share of failed calls. The ranking rebuilds every 15 seconds. One request in 20 goes to a lower-ranked upstream first, so the proxy keeps a current time for every upstream. Design: [v0.5-LATENCY.md](design/v0.5-LATENCY.md). |
+| `PREFER_LEAST_ERRORS` | Lowest error rate first, over a rolling window. A `-32601` (method not found) answer is not counted. The ranking rebuilds every 15 seconds and logs a `ranking_rebuilt` line. Design: [v0.2.1-DECIDER.md](design/v0.2.1-DECIDER.md). |
+| `LEAST_LATENCY` | Lowest mean response time first, over a rolling window. A failed call counts as `rpc_timeout_in_millis`. A hedge call that the proxy cancels counts at the time it ran, and it does not lower the share of failed calls. A `-32601` (method not found) answer is not counted. The ranking rebuilds every 15 seconds. One request in 20 goes to a lower-ranked upstream first, so the proxy keeps a current time for every upstream. Design: [v0.5-LATENCY.md](design/v0.5-LATENCY.md). |
 
 ## Old key names
 

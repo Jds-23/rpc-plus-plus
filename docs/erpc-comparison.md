@@ -11,9 +11,9 @@ For the gaps in order of importance, see [erpc-gap-priorities.md](erpc-gap-prior
 | Multi-tenant (projects) | ✗ | ✓ each project has its own networks, upstreams, auth and budgets |
 | Provider auto-config | ✗ URLs by hand, `${VAR}` expansion | ✓ 23 vendor integrations, 4,000+ public endpoints |
 | Upstream selection | `ROUND_ROBIN`, `PREFER_LEAST_ERRORS` (rolling error rate), `LEAST_LATENCY` (rolling mean response time); the last two re-rank every 15s | Scored on latency, errors and block lag every 15s; selection policies, lanes, admin cordon |
-| Method routing | ✗ | ✓ routes each method to upstreams that support it |
+| Method routing | ✗ `-32601` moves the call to the next upstream, but nothing remembers which upstream lacks the method | ✓ routes each method to upstreams that support it |
 | Block-head tracking | ✗ | ✓ polls latest and finalized per upstream; benches stalled heads; serves a block that a quorum has |
-| Retry / failover | ✓ serial, reads only; `max_attempt`, `retry_after_in_millis` | ✓ rotates upstream |
+| Retry / failover | ✓ serial; reads after any retryable failure, all methods after `-32601`; `max_attempt`, `retry_after_in_millis` | ✓ rotates upstream |
 | Missing-data retry | ✗ `"result": null` counts as success | ✓ paced to block time |
 | Timeout | ✓ per call, `rpc_timeout_in_millis` | ✓ three nested layers |
 | Hedging | ✓ opt-in; global threshold, per-upstream override; never hedges writes | ✓ can hedge `eth_sendRawTransaction` on EVM |

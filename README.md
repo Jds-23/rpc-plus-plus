@@ -35,7 +35,8 @@ rpc-plus-plus moves the list of providers and the retry rules out of the app and
 
 With rpc-plus-plus in front of your providers, you can do the following:
 
-- **Survive a provider outage.** If an upstream times out, can't be reached, or returns HTTP `429` or `5xx`, the proxy retries a read on the next upstream, up to `max_attempt` attempts. The proxy never retries a write or a method that it does not recognize, because the first send may have landed. A JSON-RPC error that the upstream marks as not retryable, such as a reverted call, goes straight back to the caller.
+- **Survive a provider outage.** If an upstream times out, can't be reached, or returns HTTP `429` or `5xx`, the proxy retries a read on the next upstream, up to `max_attempt` attempts. The proxy does not retry a write or a method that it does not recognize after such a failure, because the first send may have landed. A JSON-RPC error that is not retryable, such as a reverted call, goes straight back to the caller.
+- **Use methods that only some providers support.** If an upstream answers `-32601` (method not found), the proxy tries the next upstream. This applies to every method, writes and `debug_` or `trace_` calls included, because the upstream never ran the call.
 - **Route to the fastest provider.** The `LEAST_LATENCY` decider ranks upstreams by their recent response time and sends new calls to the fastest one. `PREFER_LEAST_ERRORS` ranks them by error rate instead. `ROUND_ROBIN` gives each upstream a turn.
 - **Cut tail latency.** With hedging on, the proxy sends a read to a second upstream when the first one is slow to answer. The first answer wins. The proxy never hedges writes.
 - **Send fewer duplicate calls.** With dedup on, concurrent calls that have the same `method` and `params` share one upstream call. Each caller still gets a response with its own `id`.
@@ -66,7 +67,7 @@ With rpc-plus-plus in front of your providers, you can do the following:
  ├──────────────────────────────────────────────────────────────┤
  │ dispatch     hedge off, read ──▶ walk the ranking, fail over │
  │              hedge on, read  ──▶ race the next upstream      │
- │              write           ──▶ one upstream, no retry      │
+ │              write           ──▶ next only on -32601         │
  └──────────────┬──────────────────┬──────────────────┬─────────┘
                 ▼                  ▼                  ▼
            ┌─────────┐        ┌─────────┐        ┌───────────┐

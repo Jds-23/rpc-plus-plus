@@ -329,6 +329,25 @@ mod tests {
     }
 
     #[test]
+    fn fast_method_not_found_answers_do_not_win_the_head() {
+        let (mut refresher, decider, observer) = harness(&["head", "lacking", "empty"]);
+        let not_found = CallError::RpcError {
+            http_status: StatusCode::OK,
+            code: -32601,
+            retryable: false,
+            body: Bytes::new(),
+        };
+        record_ok(&observer, "head", 40, ms(100));
+        record_ok(&observer, "lacking", 40, ms(200));
+        record_err(&observer, "lacking", 400, ms(1), &not_found);
+        record_err(&observer, "empty", 400, ms(1), &not_found);
+
+        refresher.refresh();
+
+        assert_eq!(order(&decider), ["head", "lacking", "empty"]);
+    }
+
+    #[test]
     fn a_challenger_must_beat_the_incumbent_by_the_margin() {
         let (mut refresher, decider, observer) = harness(&["head", "rival"]);
         record_ok(&observer, "head", 40, ms(50));

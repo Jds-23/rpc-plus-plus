@@ -12,7 +12,7 @@
 | `rpc_request_duration_seconds` | `chain`, `method` | The time of one ranking, from the request to its answer. Failovers and hedges are included. |
 | `rpc_attempts_total` | `chain`, `upstream`, `outcome` | Each upstream call by its result. |
 | `rpc_attempt_duration_seconds` | `chain`, `upstream` | The time of one upstream call. |
-| `rpc_failovers_total` | `chain`, `upstream` | Each time the ranking moved past that upstream after a retryable failure. Hedges are not counted. |
+| `rpc_failovers_total` | `chain`, `upstream` | Each time the ranking moved past that upstream after a retryable failure or a `-32601` (method not found) error. Hedges are not counted. |
 | `rpc_hedges_total` | `chain`, `upstream`, `to` | Each hedge, by the slow `upstream` and the upstream it hedged `to`. |
 | `rpc_hedge_wins_total` | `chain`, `upstream`, `to` | Each hedge that answered first. |
 
