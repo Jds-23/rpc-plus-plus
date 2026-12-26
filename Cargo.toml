@@ -26,6 +26,7 @@ memchr = "2.8.3"
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 tower-http = { version = "0.6.11", features = ["cors"] }
 dotenvy = "0.15.7"
+subtle = "2.6.1"
 
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["test-util"] }

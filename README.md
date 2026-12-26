@@ -43,6 +43,7 @@ With rpc-plus-plus in front of your providers, you can do the following:
 - **Watch the whole fleet on one dashboard.** `GET /metrics` serves Prometheus metrics, and `docker compose` starts a Grafana dashboard that already shows them.
 - **Serve many chains from one process.** The proxy serves each chain under `chains:` at `/rpc/{chain}`, where `{chain}` is the chain name or its `chain_id`. Each chain has its own upstreams, decider, hedge state, and dedup state. At startup, the proxy sends `eth_chainId` to every upstream and refuses to start if one returns a different chain ID.
 - **Serve browser dapps.** CORS settings let pages on the origins that you list call `/rpc/{chain}`.
+- **Require an API key.** List keys under `application.auth.api_keys`, and the proxy answers a call to `/rpc/{chain}` without one of them with HTTP `401`.
 
 ## How a call moves through rpc-plus-plus
 
@@ -51,7 +52,9 @@ With rpc-plus-plus in front of your providers, you can do the following:
                │  POST /rpc/{chain}
                ▼
  ┌──────────────────────────────────────────────────────────────┐
- │ http/        CORS check, then pick the chain's Pipeline      │
+ │ http/        CORS check, then key check if auth is on        │
+ │              missing or unknown key ───────────▶ HTTP 401    │
+ │              pick the chain's Pipeline                       │
  │              unknown chain ────────────────────▶ HTTP 404    │
  ├──────────────────────────────────────────────────────────────┤
  │ proxy/       new request_id                                  │
@@ -142,12 +145,15 @@ The proxy no longer loads a top-level `upstreams` or `rpcs` list. A config that 
 
 ## Know the limits before you deploy
 
-The proxy has no authentication. If the proxy is reachable from outside your network, anyone can send calls that spend your upstream API keys. `application.host` defaults to `127.0.0.1` for this reason. Change it only when something in front of the proxy controls access.
+Authentication is off by default. If the proxy is reachable from outside your network without it, anyone can send calls that spend your upstream API keys. `application.host` defaults to `127.0.0.1` for this reason. Before you change it, set [`application.auth.api_keys`](docs/configuration.md#applicationauth) or put something in front of the proxy that controls access.
+
+API keys protect only `/rpc/{chain}`. The health routes and `/metrics` stay open. The proxy does not terminate TLS, so put a TLS proxy in front of it if keys cross a network that you don't trust.
 
 The proxy does not do the following yet:
 
 - It does not cache responses. Dedup shares a call only while it is still in flight.
 - It does not accept JSON-RPC batches. A batch gets HTTP `400`.
+- It does not limit the call rate of each API key.
 
 Each design doc under [docs/design/](docs/design/) lists the known gaps of its release.
 

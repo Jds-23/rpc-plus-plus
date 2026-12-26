@@ -52,8 +52,10 @@ impl Application {
             .context("failed to register the metrics collector")?;
 
         let chain_count = chains.all().len();
-        let cors = http::cors::layer(&settings.cors)?;
-        let router = http::build_router(Arc::new(chains), Arc::new(registry), cors);
+        let api_keys = http::auth::api_keys(settings.auth);
+        let auth = api_keys.is_some();
+        let cors = http::cors::layer(&settings.cors, auth)?;
+        let router = http::build_router(Arc::new(chains), Arc::new(registry), api_keys, cors);
 
         let addr = format!("{}:{}", settings.host, settings.port);
         let listener = TcpListener::bind(&addr)
@@ -65,7 +67,7 @@ impl Application {
             .context("failed to read the bound address")?
             .port();
 
-        tracing::info!(event = "startup_ready", chains = chain_count, port);
+        tracing::info!(event = "startup_ready", chains = chain_count, port, auth);
 
         Ok(Application {
             listener,

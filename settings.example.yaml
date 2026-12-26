@@ -5,7 +5,7 @@ application:
   port: 8080
 
   # Optional, shown with their defaults.
-  # host: only widen past loopback inside a container. There is no auth yet, so a
+  # host: only widen past loopback inside a container. Without auth below, a
   # reachable proxy is an open relay spending your upstream API keys.
   host: 0.0.0.0
   proxy:
@@ -20,9 +20,15 @@ application:
     # Off by default. When on, concurrent identical reads share one upstream call.
     # dedup:
     #   enabled: false
+  # Off by default. When on, callers of /rpc/<chain> must send one of these keys, as
+  # Authorization: Bearer <key> or X-Api-Key: <key>. Each entry must be one ${VAR}
+  # reference. A literal key stops startup.
+  # auth:
+  #   api_keys:
+  #     - ${PROXY_API_KEY}
   # Off by default. Origins of browser dapps allowed to call /rpc/<chain>, exactly as the
   # browser sends them: lowercase scheme://host[:port], no trailing slash.
-  # ["*"] allows any origin, which with no auth lets any website use your keys.
+  # ["*"] allows any origin, which without auth lets any website spend your upstream API keys.
   # cors:
   #   allowed_origins:
   #     - https://app.example
