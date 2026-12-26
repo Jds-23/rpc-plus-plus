@@ -49,6 +49,7 @@ pub(super) async fn try_once(
     observer: &dyn Observer,
     upstream: &Upstream,
     body: &Bytes,
+    method: &str,
     attempt: u64,
     hedge: bool,
 ) -> Result<Reply, CallError> {
@@ -57,6 +58,7 @@ pub(super) async fn try_once(
         event = "attempt_started",
         attempt,
         upstream = %id,
+        method,
         hedge,
     );
     let in_flight = Attempt::start(observer, id, hedge);

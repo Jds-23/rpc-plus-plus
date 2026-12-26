@@ -12,7 +12,7 @@
 
 [![CI](https://github.com/Jds-23/rpc-plus-plus/actions/workflows/ci.yml/badge.svg)](https://github.com/Jds-23/rpc-plus-plus/actions/workflows/ci.yml)
 
-rpc-plus-plus is an Ethereum JSON-RPC proxy written in Rust. Your app sends its calls to the proxy. The proxy picks an upstream for each call, such as Alchemy, dRPC, or your own node, and moves to the next upstream when one fails.
+rpc-plus-plus is an Ethereum JSON-RPC proxy written in Rust. Your app sends its calls to the proxy. The proxy picks an upstream for each call, such as Alchemy, dRPC, or your own node, and moves a read to the next upstream when one fails.
 
 ```mermaid
 flowchart LR
@@ -29,13 +29,13 @@ Most apps hardcode one RPC URL. That one provider then decides your uptime. When
 
 Adding a second URL to the app does not solve the problem. Every service then carries its own list of URLs and its own retry code. When a call fails, no single place records which provider failed, with what error, or how long it took.
 
-rpc-plus-plus moves the list of providers and the retry rules out of the app and into one service. The app keeps one URL. The proxy picks a provider for each call, and it moves to the next provider when a call fails. The proxy also logs and counts every call that it makes. A provider outage becomes a line on a dashboard instead of an incident.
+rpc-plus-plus moves the list of providers and the retry rules out of the app and into one service. The app keeps one URL. The proxy picks a provider for each call, and it moves a read to the next provider when a call fails. The proxy also logs and counts every call that it makes. A provider outage becomes a line on a dashboard instead of an incident.
 
 ## What you can do with it
 
 With rpc-plus-plus in front of your providers, you can do the following:
 
-- **Survive a provider outage.** If an upstream times out, can't be reached, or returns HTTP `429` or `5xx`, the proxy retries the call on the next upstream, up to `max_attempt` attempts. A JSON-RPC error that the upstream marks as not retryable, such as a reverted call, goes straight back to the caller.
+- **Survive a provider outage.** If an upstream times out, can't be reached, or returns HTTP `429` or `5xx`, the proxy retries a read on the next upstream, up to `max_attempt` attempts. The proxy never retries a write or a method that it does not recognize, because the first send may have landed. A JSON-RPC error that the upstream marks as not retryable, such as a reverted call, goes straight back to the caller.
 - **Route to the fastest provider.** The `LEAST_LATENCY` decider ranks upstreams by their recent response time and sends new calls to the fastest one. `PREFER_LEAST_ERRORS` ranks them by error rate instead. `ROUND_ROBIN` gives each upstream a turn.
 - **Cut tail latency.** With hedging on, the proxy sends a read to a second upstream when the first one is slow to answer. The first answer wins. The proxy never hedges writes.
 - **Send fewer duplicate calls.** With dedup on, concurrent calls that have the same `method` and `params` share one upstream call. Each caller still gets a response with its own `id`.
@@ -64,9 +64,9 @@ With rpc-plus-plus in front of your providers, you can do the following:
  │ decider/     order the upstreams, cut to max_attempt         │
  │              ROUND_ROBIN, PREFER_LEAST_ERRORS, LEAST_LATENCY │
  ├──────────────────────────────────────────────────────────────┤
- │ dispatch     hedge off       ──▶ walk the ranking, fail over │
+ │ dispatch     hedge off, read ──▶ walk the ranking, fail over │
  │              hedge on, read  ──▶ race the next upstream      │
- │              hedge on, write ──▶ one upstream, no retry      │
+ │              write           ──▶ one upstream, no retry      │
  └──────────────┬──────────────────┬──────────────────┬─────────┘
                 ▼                  ▼                  ▼
            ┌─────────┐        ┌─────────┐        ┌───────────┐

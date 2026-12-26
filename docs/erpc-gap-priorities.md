@@ -32,7 +32,7 @@ The ranking puts wrong or failed answers first, then security, cost, scale, and 
 |---|---|---|---|---|---|---|
 | 11 | `eth_getLogs` splitting | None | Splits by block range, and bisects when an upstream rejects the range. | Indexers hit provider range caps. | M | #50 |
 | 12 | WebSocket and `eth_subscribe` | HTTP only | Available, off by default. Clients share upstream subscriptions. | Live dapps and bots need it. Spec §5 puts it out of MVP scope. | L | none |
-| 13 | Hedged `eth_sendRawTransaction` | With hedging on, a write goes to one upstream with no retry. | Can hedge it. | One failing upstream loses the send. | S | #42 |
+| 13 | Hedged `eth_sendRawTransaction` | A write goes to one upstream with no retry, with hedging on or off. | Can hedge it. | One failing upstream loses the send. | S | #42 |
 | 14 | Error normalization | Passed through | The same codes across providers. | Callers must handle the error format of each provider. | M | #47 |
 | 15 | Integrity checks and consensus | None | Opt-in structural checks, and agreement across upstreams. | Protects against a node that returns wrong data. Bridges and oracles need it. Consensus multiplies upstream cost. | L | none |
 
